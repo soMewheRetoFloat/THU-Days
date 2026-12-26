@@ -11,7 +11,7 @@ import objc
 import WebKit
 from PyObjCTools import AppHelper
 
-from campus_http import LoginRequired, ServiceError, diagnostic_url, origin
+from campus_http import LoginRequired, ServiceError, origin
 from school_auth import AUTH, external_auth_url, seat_callback
 
 
@@ -53,8 +53,6 @@ class SchoolNavigationDelegate(Foundation.NSObject):
                 decide(WebKit.WKNavigationActionPolicyCancel)
                 self.owner.open_external(url)
                 return
-        print(f"[dev] macOS nav action {'ALLOW' if permitted else 'BLOCK'}: {diagnostic_url(url)}",
-              file=sys.stderr, flush=True)
         if not permitted:
             secure = seat_callback(url)
             if secure and request.HTTPMethod() == "GET" and not self.owner.upgraded:
@@ -63,8 +61,7 @@ class SchoolNavigationDelegate(Foundation.NSObject):
                 request = Foundation.NSURLRequest.requestWithURL_(Foundation.NSURL.URLWithString_(secure))
                 view.loadRequest_(request)
                 return
-            self.owner.error = LoginRequired(
-                f"学校登录页跳转到了未授权的地址（{diagnostic_url(url)}），已停止登录。")
+            self.owner.error = LoginRequired("学校登录页跳转到了未授权的地址，已停止登录。")
             decide(WebKit.WKNavigationActionPolicyCancel)
             return
         self.owner.external_cancelled = False
@@ -74,9 +71,7 @@ class SchoolNavigationDelegate(Foundation.NSObject):
         if response.isForMainFrame():
             url = str(response.response().URL().absoluteString())
             if not self.owner.allowed(url):
-                print(f"[dev] macOS nav response BLOCK: {diagnostic_url(url)}", file=sys.stderr, flush=True)
-                self.owner.error = LoginRequired(
-                    f"学校登录页跳转到了未授权的地址（{diagnostic_url(url)}），已停止登录。")
+                self.owner.error = LoginRequired("学校登录页跳转到了未授权的地址，已停止登录。")
                 decide(WebKit.WKNavigationResponsePolicyCancel)
                 return
             if self.owner.presented and origin(url) != self.owner.presented_origin:

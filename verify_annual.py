@@ -240,7 +240,7 @@ def verify(window, server):
             traceback.print_exc(file=sys.stderr)
         reason = str(error) if isinstance(error, VerificationError) else f"{type(error).__name__}: {error}"
         print(f"核对已停止。{reason}", flush=True)
-        raise VerificationError(reason) from error
+        raise VerificationError(reason) from None
 
 
 def main():

@@ -41,39 +41,6 @@ def origin(url):
     return f"{parts.scheme}://{parts.netloc}"
 
 
-def diagnostic_url(url):
-    raw = str(url)
-    if raw == "about:blank":
-        return raw
-    parts = urlsplit(raw)
-    if not parts.netloc:
-        return f"{parts.scheme}:" if parts.scheme else "***"
-    host = parts.netloc.rsplit("@", 1)[-1]
-    safe_path = "/".join(
-        segment.split(";", 1)[0] + ";***" if ";" in segment else segment
-        for segment in parts.path.split("/")
-    )
-    base = f"{parts.scheme}://{host}{safe_path}"
-    if not parts.query:
-        return base
-    safe_keys = {"scheme", "host", "port", "client_id", "response_type", "oauth_login", "module"}
-    items = []
-    for pair in parts.query.split("&"):
-        if not pair:
-            continue
-        if "=" not in pair:
-            items.append("***")
-            continue
-        key, value = pair.split("=", 1)
-        if key in safe_keys:
-            items.append(f"{key}={value}")
-        elif re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", key):
-            items.append(f"{key}=***")
-        else:
-            items.append("***=***")
-    return f"{base}?{'&'.join(items)}" if items else base
-
-
 def _has_control_chars(text):
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
 

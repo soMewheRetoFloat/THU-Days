@@ -20,7 +20,7 @@ from campus_api import query
 from campus_calendar import course_report
 from campus_http import (
     CARD, OAUTH, ORIGINS, REGISTRAR_HOST, WEBVPN,
-    LoginRequired, ServiceError, diagnostic_url, is_oauth_auth_url, is_webvpn_login_url, is_webvpn_portal_url,
+    LoginRequired, ServiceError, is_oauth_auth_url, is_webvpn_login_url, is_webvpn_portal_url,
     lbredirect_host, needs_webvpn, resolve_lbredirect_prefix, service_client, service_cookies, webvpn_prefix,
 )
 from campus_session import CampusSession
@@ -404,18 +404,7 @@ class CampusApiTests(unittest.TestCase):
         self.assertFalse(is_webvpn_login_url(WEBVPN + "/login\r\n"))
         self.assertFalse(is_webvpn_login_url(WEBVPN + "/login?a=\x00"))
 
-    def test_diagnostic_url_masks_secrets_and_session_params(self):
-        self.assertEqual(diagnostic_url("about:blank"), "about:blank")
-        self.assertEqual(diagnostic_url("data:text/html,secret#frag"), "data:")
-        self.assertEqual(
-            diagnostic_url("https://user:pass@id.tsinghua.edu.cn/do/check;jsessionid=SECRET_SID?ticket=ST-999&host=info.tsinghua.edu.cn#top"),
-            "https://id.tsinghua.edu.cn/do/check;***?ticket=***&host=info.tsinghua.edu.cn",
-        )
-        self.assertEqual(
-            diagnostic_url("https://discover.lib.tsinghua.edu.cn/ulink/hs/redirect/zh?eyJhbGciOiJIUzI1NiJ9.SECRET"),
-            "https://discover.lib.tsinghua.edu.cn/ulink/hs/redirect/zh?***",
-        )
-        self.assertNotIn("SECRET", diagnostic_url("https://example.org/p;k=SECRET?token=SECRET&SECRET"))
+    def test_lbredirect_host_rejects_malformed_and_external_uri(self):
         self.assertEqual(
             lbredirect_host(
                 OAUTH + "/lb-auth/lbredirect?scheme=https&host=zhjw.cic.tsinghua.edu.cn&port=443&uri=/j_acegi_login.do?url=/&ticket=abc",
