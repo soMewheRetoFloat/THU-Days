@@ -62,6 +62,8 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             test "$version" = "$GITHUB_REF_NAME"
           fi
+          mkdir -p dist
+          python release_cli.py notes "$version" > dist/release-notes.md
           python -m unittest -v test_desktop test_pagination test_seats test_campus_imports test_release_update
           python -m playwright install-deps chromium
           sudo apt-get install -y xauth fonts-noto-cjk imagemagick desktop-file-utils fuse3
@@ -72,6 +74,14 @@ jobs:
         with:
           name: build-${{ matrix.os }}
           path: dist/${{ matrix.asset }}
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: build-notes
+          path: dist/release-notes.md
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
@@ -104,8 +114,9 @@ jobs:
             printf '%s\n' "$previous" "$GITHUB_REF_NAME" | sort --version-sort --check --unique
           fi
           files=(THU-Days.dmg THU-Days.exe THU-Days-linux-x86_64.AppImage)
+          test -s release-notes.md
           sha256sum "${files[@]}" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
             --title "THU-Days $GITHUB_REF_NAME" \
-            --notes "macOS（Apple 芯片）下载 .dmg，Windows x64 下载 .exe，Linux x86_64 下载 .AppImage 并允许作为程序运行。安装说明见仓库首页。" \
+            --notes-file release-notes.md \
             "${files[@]}" SHA256SUMS

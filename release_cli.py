@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 
-from release_update import ASSETS, REPOSITORY, Release, version_numbers
+from release_update import ASSETS, REPOSITORY, Release, format_release_notes, version_numbers
 
 
 ROOT = Path(__file__).resolve().parent
@@ -136,12 +136,18 @@ def wait_for_release(commit, tag):
 
 def main():
     parser = argparse.ArgumentParser(prog="release", description="发布 THU-Days 补丁版本")
-    parser.add_argument("action", choices=["patch"])
+    parser.add_argument("action", choices=["patch", "notes"])
+    parser.add_argument("target", nargs="?", help="notes 子命令对应的版本号或标签")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="核对发布目标和版本，不修改文件或推送")
     mode.add_argument("--prepare", action="store_true", help="仅准备 VERSION 供审查，再运行 release patch 发布")
     mode.add_argument("--resume", action="store_true", help="继续推送已提交但尚未推送的补丁版本")
     args = parser.parse_args()
+    if args.action == "notes":
+        require(args.target, "请提供版本号或标签，例如 v1.0.3。")
+        sys.stdout.write(format_release_notes(args.target.removeprefix("v")))
+        return
+    require(args.target is None, "patch 命令不接受额外位置参数。")
     require(Path.cwd().resolve() == ROOT and Path(git("rev-parse", "--show-toplevel")).resolve() == ROOT,
             "请在 THU-Days 发布仓库根目录运行。")
     head = git("rev-parse", "HEAD")
@@ -150,6 +156,7 @@ def main():
             "基准提交没有 VERSION，无法从这个提交发布补丁。")
     current = git("show", f"{base}:VERSION")
     version = patch_version(current)
+    format_release_notes(version)
     content = (version + "\n").encode("ascii")
     tag = "v" + version
     prepared = False
