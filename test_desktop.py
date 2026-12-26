@@ -2,24 +2,31 @@ import asyncio
 from datetime import date
 import hashlib
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 import httpx
 import uvicorn
 
 from app import CardQueryRejected, analyze_records, app, check_card_page
 from campus_api import query
-from campus_http import CARD, ORIGINS, LoginRequired, ServiceError, service_client, service_cookies
+from campus_calendar import course_report
+from campus_http import (
+    CARD, OAUTH, ORIGINS, REGISTRAR_HOST, WEBVPN,
+    LoginRequired, ServiceError, diagnostic_url, is_oauth_auth_url, is_webvpn_login_url, is_webvpn_portal_url,
+    lbredirect_host, needs_webvpn, resolve_lbredirect_prefix, service_client, service_cookies, webvpn_prefix,
+)
 from campus_session import CampusSession
 from desktop import DesktopTab
-from embedded_auth import ENTRIES, EmbeddedLogin, allowed
+from embedded_auth import ENTRIES, EmbeddedLogin, NavigationPolicy, allowed
 from library_seats import BOOKINGS, PAGE_SIZE, _booking_target
 from native_window import NativeServer
-from school_auth import _clear_rejected_token, seat_callback
+from school_auth import INFO, INFO_HOST, _clear_rejected_token, login_state, seat_callback
 
 
 class CampusApiTests(unittest.TestCase):
@@ -69,6 +76,97 @@ class CampusApiTests(unittest.TestCase):
                     "https://id.tsinghua.edu.cn@example.org/", "https://id.tsinghua.edu.cn:1234/",
                     "http://127.0.0.1/", "file:///", "about:srcdoc"):
             self.assertFalse(allowed(url), url)
+
+    def test_navigation_policy_enables_readonly_webvpn_portal_only_for_info(self):
+        policy = NavigationPolicy()
+        vpn_proxy_url = WEBVPN + "/https/" + "a1b2c3d4" * 8 + "/f/info/gxfw_fg/common/index"
+        # 默认以及校内直连（webvpn=False）时，拒绝全部 WebVPN 与 OAuth 地址。
+        self.assertFalse(policy(WEBVPN + "/"))
+        self.assertFalse(policy(WEBVPN + "/login"))
+        self.assertFalse(policy(vpn_proxy_url))
+        policy.configure("info", webvpn=False)
+        self.assertFalse(policy.webvpn_enabled)
+        self.assertFalse(policy(OAUTH + "/thu-oauth/auth?client_id=WEBVPN"))
+        self.assertFalse(policy(WEBVPN + "/"))
+        self.assertFalse(policy(WEBVPN + "/login"))
+        # 校外 info 阶段启用后，只放行 WebVPN 门户与 OAuth 回调，拒绝一切任意代理前缀和 lbredirect。
+        policy.configure("info", webvpn=True)
+        self.assertTrue(policy.webvpn_enabled)
+        self.assertTrue(policy(WEBVPN + "/"))
+        self.assertTrue(policy(WEBVPN + "/login?oauth_login=true&code=abc"))
+        self.assertTrue(policy(OAUTH + "/thu-oauth/auth?client_id=WEBVPN"))
+        self.assertTrue(policy(OAUTH + "/thu-oauth/callback?code=1"))
+        self.assertFalse(policy(vpn_proxy_url))
+        self.assertFalse(policy(OAUTH + "/lb-auth/lbredirect?scheme=https&host=info.tsinghua.edu.cn&port=443&uri=/"))
+        self.assertFalse(policy(OAUTH + "/thu-oauth/../other"))
+        # 切换到其他业务栏目或重置后，一律关闭 WebVPN/OAuth 白名单。
+        policy.configure("dining", webvpn=True)
+        self.assertFalse(policy.webvpn_enabled)
+        self.assertFalse(policy(WEBVPN + "/"))
+        self.assertFalse(policy(WEBVPN + "/login"))
+        policy.configure(None)
+        self.assertFalse(policy(WEBVPN + "/"))
+
+    def test_webvpn_and_oauth_url_helpers_reject_traversal_and_malformed_uri(self):
+        good_prefix = "/https/" + "a1b2c3d4" * 8
+        self.assertEqual(webvpn_prefix(WEBVPN + good_prefix + "/f/info"), good_prefix)
+        for bad_vpn in (
+            WEBVPN + good_prefix + "/../../https/" + "f0e1d2c3" * 8 + "/x",
+            WEBVPN + good_prefix + "/%2e%2e/other",
+            WEBVPN + good_prefix + "/%252e%252e/other",
+            WEBVPN + good_prefix + "/%25252e%25252e/other",
+            WEBVPN + good_prefix + "/..;param/other",
+            WEBVPN + good_prefix + "/a\\b",
+            WEBVPN + good_prefix + "/a\r\nb",
+            WEBVPN + good_prefix + "/ok?x=\x00",
+        ):
+            with self.subTest(bad_vpn=bad_vpn):
+                self.assertIsNone(webvpn_prefix(bad_vpn))
+        for bad_oauth in (
+            OAUTH + "/thu-oauth/../lb-auth/lbredirect",
+            OAUTH + "/thu-oauth/%2e%2e/lb-auth/lbredirect",
+            OAUTH + "/thu-oauth/%252e%252e/x",
+            OAUTH + "/thu-oauth/%25252e%25252e/x",
+            OAUTH + "/thu-oauth/..;v=1/x",
+            OAUTH + "/thu-oauth/a\\b",
+            OAUTH + "/thu-oauth/auth\r\n",
+        ):
+            with self.subTest(bad_oauth=bad_oauth):
+                self.assertFalse(is_oauth_auth_url(bad_oauth))
+        self.assertTrue(is_webvpn_login_url(WEBVPN + "/login?oauth_login=true"))
+        self.assertTrue(is_webvpn_portal_url(WEBVPN))
+        self.assertTrue(is_webvpn_portal_url(WEBVPN + "/"))
+        self.assertTrue(is_webvpn_portal_url(WEBVPN + "/login?oauth_login=true"))
+        self.assertFalse(is_webvpn_portal_url(WEBVPN + "/other"))
+        self.assertFalse(is_webvpn_login_url(WEBVPN + "/login\r\n"))
+        self.assertFalse(is_webvpn_login_url(WEBVPN + "/login?a=\x00"))
+
+    def test_diagnostic_url_masks_secrets_and_session_params(self):
+        self.assertEqual(diagnostic_url("about:blank"), "about:blank")
+        self.assertEqual(diagnostic_url("data:text/html,secret#frag"), "data:")
+        self.assertEqual(
+            diagnostic_url("https://user:pass@id.tsinghua.edu.cn/do/check;jsessionid=SECRET_SID?ticket=ST-999&host=info.tsinghua.edu.cn#top"),
+            "https://id.tsinghua.edu.cn/do/check;***?ticket=***&host=info.tsinghua.edu.cn",
+        )
+        self.assertEqual(
+            diagnostic_url("https://discover.lib.tsinghua.edu.cn/ulink/hs/redirect/zh?eyJhbGciOiJIUzI1NiJ9.SECRET"),
+            "https://discover.lib.tsinghua.edu.cn/ulink/hs/redirect/zh?***",
+        )
+        self.assertNotIn("SECRET", diagnostic_url("https://example.org/p;k=SECRET?token=SECRET&SECRET"))
+        self.assertEqual(
+            lbredirect_host(
+                OAUTH + "/lb-auth/lbredirect?scheme=https&host=zhjw.cic.tsinghua.edu.cn&port=443&uri=/j_acegi_login.do?url=/&ticket=abc",
+                {REGISTRAR_HOST},
+            ),
+            REGISTRAR_HOST,
+        )
+        for bad_uri in ("//evil.org/x", "https://evil.org/", "/../../etc/passwd", "/%2e%2e/x",
+                        "/a\\b", "/a%23/../x", "/a\r\nb"):
+            with self.subTest(bad_uri=bad_uri):
+                self.assertIsNone(lbredirect_host(
+                    f"{OAUTH}/lb-auth/lbredirect?scheme=https&host={REGISTRAR_HOST}&port=443&uri={bad_uri}",
+                    {REGISTRAR_HOST},
+                ))
 
     def test_seat_callback_uses_https(self):
         callback = "http://seat.lib.tsinghua.edu.cn/api/id_tsinghua_callback"
@@ -462,6 +560,363 @@ class DesktopTests(unittest.IsolatedAsyncioTestCase):
         moved = PageStub(same_origin=False)
         with self.assertRaises(LoginRequired):
             await _clear_rejected_token(moved, "sports", {"token": "expired-jwt"}, digest)
+
+    async def test_courses_calendar_switches_to_dynamic_webvpn_and_enforces_scope(self):
+        dynamic_prefix = "/https/" + "1234abcd" * 9
+        raw_lb_url = (f"{OAUTH}/lb-auth/lbredirect?scheme=https&host={REGISTRAR_HOST}"
+                      "&port=443&uri=/j_acegi_login.do?url=/&ticket=ticket-xyz")
+        probe_lb_url = f"{OAUTH}/lb-auth/lbredirect?scheme=https&host={REGISTRAR_HOST}&port=443&uri=/"
+        vpn_cookie_seen = []
+        oauth_urls = []
+
+        def handler(request):
+            url = str(request.url)
+            if url.startswith(OAUTH):
+                oauth_urls.append(url)
+            if url.endswith("/f/wlxt/index/course/student/"):
+                return httpx.Response(200, text='<script>var XSLB = "研究生";</script><a href="?_csrf=tok123">x</a>')
+            if "/b/wlxt/common/auth/gnt" in url:
+                return httpx.Response(200, json="ticket-xyz")
+            if url.startswith(f"https://{REGISTRAR_HOST}/j_acegi_login.do"):
+                return httpx.Response(307, headers={"Location": raw_lb_url})
+            if url == probe_lb_url:
+                return httpx.Response(307, headers={"Location": f"{WEBVPN}{dynamic_prefix}/"})
+            if url.startswith(f"{WEBVPN}{dynamic_prefix}/j_acegi_login.do"):
+                vpn_cookie_seen.append(request.headers.get("cookie", ""))
+                return httpx.Response(302, headers={"Location": f"{WEBVPN}{dynamic_prefix}/"})
+            if url.startswith(f"{WEBVPN}{dynamic_prefix}/jxmh_out.do"):
+                vpn_cookie_seen.append(request.headers.get("cookie", ""))
+                params = request.url.params
+                if params.get("sjtzb") == "true" or params.get("p_start_date") != f"{self.year}0101":
+                    return httpx.Response(200, text="thuDaysCalendar([])")
+                return httpx.Response(200, text=f'thuDaysCalendar([{{"fl":"上课","nq":"{self.year}-01-05","nr":"高级算法","kssj":"09:50"}}])')
+            return httpx.Response(404)
+
+        cookies = [{"name": "wengine_vpn_ticketwebvpn_tsinghua_edu_cn", "value": "vpn-ok",
+                    "domain": "webvpn.tsinghua.edu.cn", "path": "/", "secure": True, "httpOnly": True, "expires": -1}]
+        async with service_client("courses", cookies, "THUDaysTest/1", {}) as client:
+            for transport in client._mounts.values():
+                await transport.aclose()
+            client._mounts.clear()
+            client._transport = httpx.MockTransport(handler)
+            # 未登记的 WebVPN 路径和非法 lbredirect 主机必须被请求钩子拒绝。
+            with self.assertRaises(ServiceError):
+                await client.get(f"{WEBVPN}/https/" + "deadbeef" * 8 + "/jxmh_out.do")
+            with self.assertRaises(ServiceError):
+                await client.get(f"{OAUTH}/lb-auth/lbredirect?scheme=https&host=evil.org&port=443&uri=/")
+            report = await course_report(client, self.year)
+        self.assertEqual(len(report["rows"]), 1)
+        self.assertEqual(report["rows"][0]["name"], "高级算法")
+        self.assertEqual(oauth_urls, [probe_lb_url])
+        self.assertTrue(any("wengine_vpn_ticketwebvpn_tsinghua_edu_cn=vpn-ok" in c for c in vpn_cookie_seen))
+
+    async def test_courses_webvpn_expiry_invalidates_native_and_browser_sessions(self):
+        dynamic_prefix = "/https/" + "1234abcd" * 9
+        raw_lb_url = (f"{OAUTH}/lb-auth/lbredirect?scheme=https&host={REGISTRAR_HOST}"
+                      "&port=443&uri=/j_acegi_login.do?url=/&ticket=ticket-xyz")
+        probe_lb_url = f"{OAUTH}/lb-auth/lbredirect?scheme=https&host={REGISTRAR_HOST}&port=443&uri=/"
+
+        for case_name, vpn_response in (
+            ("redirect_login", httpx.Response(302, headers={"Location": "/login"})),
+            ("http_401", httpx.Response(401)),
+            ("http_403", httpx.Response(403)),
+        ):
+            def handler(request, res=vpn_response):
+                url = str(request.url)
+                if url.endswith("/f/wlxt/index/course/student/"):
+                    return httpx.Response(200, text='<script>var XSLB = "本科生";</script><a href="?_csrf=tok">x</a>')
+                if "/b/wlxt/common/auth/gnt" in url:
+                    return httpx.Response(200, json="ticket-xyz")
+                if url.startswith(f"https://{REGISTRAR_HOST}/j_acegi_login.do"):
+                    return httpx.Response(307, headers={"Location": raw_lb_url})
+                if url == probe_lb_url:
+                    return httpx.Response(307, headers={"Location": f"{WEBVPN}{dynamic_prefix}/"})
+                if url.startswith(f"{WEBVPN}{dynamic_prefix}/j_acegi_login.do"):
+                    return res
+                return httpx.Response(404)
+
+            with self.subTest(mode="native", case=case_name):
+                session = CampusSession(native=self.server)
+                session.login.signed_in = True
+                client = service_client("courses", [], "THUDaysTest/1", {})
+                for transport in client._mounts.values():
+                    await transport.aclose()
+                client._mounts.clear()
+                client._transport = httpx.MockTransport(handler)
+                session.clients["courses"] = client
+                with self.assertRaises(LoginRequired) as caught:
+                    await session.read("courses", self.start, self.end, None, lambda _: None)
+                self.assertTrue(caught.exception.webvpn)
+                self.assertNotIn("courses", session.clients)
+                self.assertFalse(session.login.signed_in)
+                self.assertTrue(session.login.webvpn_refresh)
+                self.assertTrue(client.is_closed)
+
+            with self.subTest(mode="browser", case=case_name):
+                session = CampusSession(native=None)
+                session.bound = True
+                session.cookies = [
+                    {"name": "sso", "value": "1", "domain": "id.tsinghua.edu.cn",
+                     "path": "/", "secure": True, "httpOnly": True, "expires": -1},
+                    {"name": "wengine_vpn_ticketwebvpn_tsinghua_edu_cn", "value": "stale",
+                     "domain": "webvpn.tsinghua.edu.cn", "path": "/", "secure": True, "httpOnly": True, "expires": -1},
+                    {"name": "oauth_sid", "value": "stale", "domain": "oauth.tsinghua.edu.cn",
+                     "path": "/", "secure": True, "httpOnly": True, "expires": -1},
+                ]
+                client = service_client("courses", session.cookies, "THUDaysTest/1", {})
+                for transport in client._mounts.values():
+                    await transport.aclose()
+                client._mounts.clear()
+                client._transport = httpx.MockTransport(handler)
+                session.clients["courses"] = client
+                with self.assertRaises(LoginRequired) as caught:
+                    await session.read("courses", self.start, self.end, None, lambda _: None)
+                self.assertTrue(caught.exception.webvpn)
+                self.assertTrue(session.webvpn_refresh)
+                self.assertEqual([c["domain"] for c in session.cookies], ["id.tsinghua.edu.cn"])
+                self.assertTrue(client.is_closed)
+
+    async def test_browser_webvpn_refresh_clears_foreground_cookies_and_preserves_sso(self):
+        import campus_session as cs
+
+        cleared_domains = []
+        login_calls = []
+
+        class ContextStub:
+            def __init__(self):
+                # 模拟 Playwright 精确字符串比对，包含精确主机与带前导点号的 Domain Cookie。
+                self.jar = [
+                    {"name": "sso", "value": "1", "domain": "id.tsinghua.edu.cn",
+                     "path": "/", "secure": True, "httpOnly": True, "expires": -1},
+                    {"name": "host_vpn", "value": "stale", "domain": "webvpn.tsinghua.edu.cn",
+                     "path": "/", "secure": True, "httpOnly": True, "expires": -1},
+                    {"name": "dot_vpn", "value": "stale", "domain": ".webvpn.tsinghua.edu.cn",
+                     "path": "/", "secure": True, "httpOnly": True, "expires": -1},
+                    {"name": "host_oauth", "value": "stale", "domain": "oauth.tsinghua.edu.cn",
+                     "path": "/", "secure": True, "httpOnly": True, "expires": -1},
+                    {"name": "dot_oauth", "value": "stale", "domain": ".oauth.tsinghua.edu.cn",
+                     "path": "/", "secure": True, "httpOnly": True, "expires": -1},
+                ]
+
+            async def clear_cookies(self, *, domain):
+                cleared_domains.append(domain)
+                self.jar = [c for c in self.jar if c["domain"] != domain]
+
+            async def cookies(self):
+                return [
+                    *self.jar,
+                    {"name": "wengine_vpn_ticketwebvpn_tsinghua_edu_cn", "value": "fresh",
+                     "domain": ".webvpn.tsinghua.edu.cn", "path": "/", "secure": True, "httpOnly": True, "expires": -1},
+                ]
+
+        class FakeLogin:
+            def __init__(self, ctx):
+                self.context = ctx
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        def fake_interactive_login(context, cookies, url, service, on_prompt, *, bound=False):
+            login_calls.append((list(cookies), url, service, bound))
+            return FakeLogin(context)
+
+        session = CampusSession(native=None)
+        session.bound = True
+        session.webvpn_refresh = True
+        session.cookies = [
+            {"name": "sso", "value": "1", "domain": "id.tsinghua.edu.cn",
+             "path": "/", "secure": True, "httpOnly": True, "expires": -1},
+        ]
+        ctx = ContextStub()
+        original_login = cs.interactive_login
+        cs.interactive_login = fake_interactive_login
+        try:
+            await session.authorize_browser("info", ctx, lambda _: None)
+        finally:
+            cs.interactive_login = original_login
+        self.assertEqual(cleared_domains, [
+            "webvpn.tsinghua.edu.cn", ".webvpn.tsinghua.edu.cn",
+            "oauth.tsinghua.edu.cn", ".oauth.tsinghua.edu.cn",
+        ])
+        self.assertEqual([c["domain"] for c in ctx.jar], ["id.tsinghua.edu.cn"])
+        self.assertEqual(len(login_calls), 1)
+        self.assertEqual(login_calls[0][1], INFO)
+        self.assertEqual(login_calls[0][2], "info")
+        self.assertTrue(login_calls[0][3])
+        self.assertEqual([c["domain"] for c in login_calls[0][0]], ["id.tsinghua.edu.cn"])
+        self.assertFalse(session.webvpn_refresh)
+        self.assertEqual({c["name"] for c in session.cookies}, {"sso", "wengine_vpn_ticketwebvpn_tsinghua_edu_cn"})
+
+    async def test_needs_webvpn_and_lbredirect_resolver_handle_campus_and_off_campus(self):
+        dynamic_prefix = "/https/" + "a1b2c3d4" * 8
+        probe_url = f"{OAUTH}/lb-auth/lbredirect?scheme=https&host={INFO_HOST}&port=443&uri=/"
+        requested = []
+
+        # 校内直连（重定向至统一认证页）返回 False。
+        def on_campus(request):
+            requested.append(str(request.url))
+            return httpx.Response(302, headers={"Location": "https://id.tsinghua.edu.cn/do/off/ui/auth/login/form/1"})
+
+        async with httpx.AsyncClient(trust_env=False, transport=httpx.MockTransport(on_campus)) as client:
+            self.assertFalse(await needs_webvpn(INFO, INFO_HOST, client=client))
+        self.assertEqual(requested, [INFO])
+
+        # 校外 307 至合法 lbredirect 返回 True；resolve_lbredirect_prefix 探测并返回当前动态前缀。
+        requested.clear()
+
+        def off_campus(request):
+            url = str(request.url)
+            requested.append(url)
+            if url == INFO:
+                return httpx.Response(307, headers={
+                    "Location": f"{OAUTH}/lb-auth/lbredirect?scheme=https&host={INFO_HOST}&port=443&uri=/f/info/gxfw_fg/common/index?k=v"
+                })
+            if url == probe_url:
+                return httpx.Response(307, headers={"Location": f"{WEBVPN}{dynamic_prefix}/"})
+            return httpx.Response(404)
+
+        async with httpx.AsyncClient(trust_env=False, transport=httpx.MockTransport(off_campus)) as client:
+            self.assertTrue(await needs_webvpn(INFO, INFO_HOST, client=client))
+            self.assertEqual(await resolve_lbredirect_prefix(client, INFO_HOST), dynamic_prefix)
+        self.assertEqual(requested, [INFO, probe_url])
+
+        # 入口主机不匹配、非法主机名或 lbredirect 返回非法目标时直接报错。
+        async with httpx.AsyncClient(trust_env=False, transport=httpx.MockTransport(
+            lambda request: httpx.Response(307, headers={"Location": "https://example.org/evil"})
+        )) as client:
+            with self.assertRaises(ServiceError):
+                await needs_webvpn("https://info.tsinghua.edu.cn:8443/f/info", INFO_HOST, client=client)
+            with self.assertRaises(ServiceError):
+                await resolve_lbredirect_prefix(client, INFO_HOST)
+            for bad_host in ("zhjw.cic.tsinghua.edu.cn?x=1", "zhjw.cic.tsinghua.edu.cn/x", "example.org"):
+                with self.subTest(bad_host=bad_host), self.assertRaises(ServiceError):
+                    await resolve_lbredirect_prefix(client, bad_host)
+
+        # 无效代理或不支持的代理协议统一转换为 ServiceError，避免未捕获异常穿透桌面桥接。
+        for env in ({"https_proxy": "http://127.0.0.1:invalid"}, {"https_proxy": "ftp://127.0.0.1:8080"}):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                with self.assertRaisesRegex(ServiceError, "代理"):
+                    await needs_webvpn(INFO, INFO_HOST)
+                with self.assertRaisesRegex(ServiceError, "代理"):
+                    service_client("dining", [], "THUDaysTest/1", {})
+
+    async def test_embedded_login_webvpn_refresh_clears_view_cookies_and_closes_policy_after_blank(self):
+        events = []
+        portal_url = WEBVPN + "/"
+
+        class ViewStub:
+            presented = False
+
+            def __init__(self, policy):
+                self.policy = policy
+                self.cookie_calls = 0
+
+            async def clear_cookies(self, hosts):
+                events.append(("clear_cookies", tuple(hosts)))
+
+            async def navigate(self, url):
+                events.append(("navigate", url, self.policy(portal_url)))
+
+            async def visible(self, host):
+                pass
+
+            async def evaluate(self, script):
+                return {"state": "ready", "agent": "THUDaysTest/1"}
+
+            async def cookies(self):
+                self.cookie_calls += 1
+                if self.cookie_calls == 1:
+                    return [{"name": "sso", "value": "1", "domain": "id.tsinghua.edu.cn",
+                             "path": "/", "secure": True, "httpOnly": True, "expires": -1}]
+                return [{"name": "wengine_vpn_ticket", "value": "ok", "domain": "webvpn.tsinghua.edu.cn",
+                         "path": "/", "secure": True, "httpOnly": True, "expires": -1}]
+
+        login = EmbeddedLogin(self.server)
+        login.view = ViewStub(login.policy)
+        login.invalidate_webvpn()
+        self.assertFalse(login.signed_in)
+        self.assertTrue(login.webvpn_refresh)
+
+        async def fake_needs_webvpn(entry, host):
+            return True
+
+        import embedded_auth as ea
+        original_needs = ea.needs_webvpn
+        ea.needs_webvpn = fake_needs_webvpn
+        try:
+            await login.authorize("info", bound=True)
+        finally:
+            ea.needs_webvpn = original_needs
+        self.assertTrue(login.signed_in)
+        self.assertFalse(login.webvpn_refresh)
+        self.assertEqual(login.view.cookie_calls, 2)
+        self.assertFalse(login.policy(portal_url))
+        self.assertEqual(events[0], ("clear_cookies", ("webvpn.tsinghua.edu.cn", "oauth.tsinghua.edu.cn")))
+        self.assertEqual(events[1], ("navigate", portal_url, True))
+        self.assertEqual(events[-1], ("navigate", "about:blank", True))
+
+    async def test_courses_calendar_replaces_webvpn_prefix_when_rotating_or_direct(self):
+        prefix1 = "/https/" + "1111aaaa" * 8
+        prefix2 = "/https/" + "2222bbbb" * 8
+        probe_url = f"{OAUTH}/lb-auth/lbredirect?scheme=https&host={REGISTRAR_HOST}&port=443&uri=/"
+        stage = {"mode": "vpn1"}
+
+        def handler(request):
+            url = str(request.url)
+            if url.endswith("/f/wlxt/index/course/student/"):
+                return httpx.Response(200, text='<script>var XSLB = "研究生";</script><a href="?_csrf=tok">x</a>')
+            if "/b/wlxt/common/auth/gnt" in url:
+                return httpx.Response(200, json="ticket-xyz")
+            if url.startswith(f"https://{REGISTRAR_HOST}/j_acegi_login.do"):
+                if stage["mode"] == "direct":
+                    return httpx.Response(200, text="ok")
+                return httpx.Response(307, headers={"Location": probe_url})
+            if url == probe_url:
+                active = prefix1 if stage["mode"] == "vpn1" else prefix2
+                return httpx.Response(307, headers={"Location": f"{WEBVPN}{active}/"})
+            if url.endswith("/j_acegi_login.do") or "/j_acegi_login.do?" in url:
+                return httpx.Response(200, text="ok")
+            if "/jxmh_out.do" in url:
+                return httpx.Response(200, text="thuDaysCalendar([])")
+            return httpx.Response(404)
+
+        async with service_client("courses", [], "THUDaysTest/1", {}) as client:
+            for transport in client._mounts.values():
+                await transport.aclose()
+            client._mounts.clear()
+            client._transport = httpx.MockTransport(handler)
+            await course_report(client, self.year)
+            self.assertEqual(client._webvpn_prefixes, {prefix1})
+            stage["mode"] = "vpn2"
+            await course_report(client, self.year)
+            self.assertEqual(client._webvpn_prefixes, {prefix2})
+            stage["mode"] = "direct"
+            await course_report(client, self.year)
+            self.assertEqual(client._webvpn_prefixes, set())
+
+    async def test_login_state_passes_webvpn_portal_flag(self):
+        captured = []
+
+        class HandleStub:
+            async def json_value(self):
+                return "ready"
+
+        class PageStub:
+            async def wait_for_function(self, script, *, arg, polling, timeout):
+                captured.append((script, arg))
+                return HandleStub()
+
+        result = await login_state(PageStub(), "info", foreground=True, webvpn=True)
+        self.assertEqual(result, "ready")
+        self.assertTrue(captured[0][1]["useWebvpn"])
+        self.assertEqual(captured[0][1]["webvpn"], WEBVPN)
+        # 短路保护：READY/WEBVPN_READY 求值必须位于 atDest && document.body 判断之后。
+        self.assertIn("if (atDest && document.body && (atWebvpn ?", captured[0][0])
+        await login_state(PageStub(), "dining", foreground=True, webvpn=True)
+        self.assertFalse(captured[1][1]["useWebvpn"])
 
 
 if __name__ == "__main__":

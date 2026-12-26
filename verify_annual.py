@@ -1,7 +1,9 @@
 import argparse
 import json
 import socket
+import sys
 import time
+import traceback
 from datetime import date
 
 import uvicorn
@@ -48,7 +50,16 @@ class ReportCheck:
                 return
             if state in ("failed", "paused"):
                 reason = "查询失败" if state == "failed" else "查询已暂停"
-                raise VerificationError(f"{stage}{reason}，请查看应用内的提示。")
+                detail = self.evaluate("""
+                    const box = find('#failures');
+                    const status = find('#status');
+                    const parts = [];
+                    if (box && !box.hidden && box.innerText.trim()) parts.push(box.innerText.trim());
+                    if (status && status.innerText.trim()) parts.push(status.innerText.trim());
+                    return parts.join(' | ');
+                """) or ""
+                suffix = f"：{detail}" if detail else "，请查看应用内的提示。"
+                raise VerificationError(f"{stage}{reason}{suffix}")
             if state and state != previous:
                 if state == "auth":
                     print("等待本人在应用内的清华认证页面完成验证。", flush=True)
@@ -220,8 +231,9 @@ def verify(window, server):
             raise VerificationError("自选时段查询改变了年度报告的记录数量。")
         print("五项年度报告、详情页、自选时段和返回总览检查通过。", flush=True)
     except Exception as error:
-        # 原始页面错误可能包含个人信息，控制台只显示核对步骤和错误类型。
-        reason = str(error) if isinstance(error, VerificationError) else type(error).__name__
+        if not isinstance(error, VerificationError):
+            traceback.print_exc(file=sys.stderr)
+        reason = str(error) if isinstance(error, VerificationError) else f"{type(error).__name__}: {error}"
         print(f"核对已停止。{reason}", flush=True)
         raise VerificationError(reason) from error
 

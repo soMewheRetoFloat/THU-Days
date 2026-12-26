@@ -15,8 +15,8 @@
 | [desktop.py](../desktop.py) | `DesktopTab`：统一管理查询互斥、取消、重置、`report_scope` 与更新器 | 维护单一活跃查询任务 `active` 与 `resetting`，异常路径确保全量清理 |
 | [native_window.py](../native_window.py) | `NativeServer` 与 `pywebview` 宿主、窗口事件与开发版热重载 | 互斥锁保护 `close_window` 与 `main_loop` 清理；拦截布尔动作返回 `False` |
 | [campus_session.py](../campus_session.py) | `CampusSession`：复用统一认证、按栏目管理独立 `httpx.AsyncClient` | 捕获 `LoginRequired` 时驱逐失效客户端并记录被拒令牌摘要 |
-| [campus_http.py](../campus_http.py) | `ORIGINS` 白名单、`service_cookies()`、`service_client()`、`check_login_page()` | 禁止跨域名请求与自动重定向；兼容带前导点号的同主机 Cookie |
-| [embedded_auth.py](../embedded_auth.py) | macOS/Windows 内嵌认证状态机 `EmbeddedLogin` | 控制认证页显隐、检测本人操作控件、阻断已绑定窗口切换新账号 |
+| [campus_http.py](../campus_http.py) | `ORIGINS` 白名单、校外 WebVPN 探测（`needs_webvpn` / `resolve_lbredirect_prefix`）、`service_cookies()`、`service_client()`、`check_login_page()` | 禁止跨域名请求与自动重定向；兼容带前导点号的同主机 Cookie；对 `courses` 限定动态教务 WebVPN 前缀 |
+| [embedded_auth.py](../embedded_auth.py) | macOS/Windows 内嵌认证状态机 `EmbeddedLogin` 与只读 `NavigationPolicy` | 控制认证页显隐、仅在校外 `info` 阶段放行 WebVPN 门户与 OAuth 回调、过期按域清理 WebVPN Cookie、阻断已绑定窗口切换新账号 |
 | [embedded_macos.py](../embedded_macos.py) | macOS `WKWebView` 认证控件（独立 `WKWebsiteDataStore`） | 仅在主线程调用 AppKit/WebKit；清理时轮询弱引用释放后删存储 |
 | [embedded_windows.py](../embedded_windows.py) | Windows `WebView2` 认证控件（独立非无痕 `ProfileName`） | 禁用宿主对象、开发者工具与自动填充；`FormClosing` 等待清理完成 |
 | [school_auth.py](../school_auth.py) | Linux/Playwright 认证流程与三端共用的 JS 检测脚本常量 | 提供 `seat_callback()`、CDP 拦截 `http://*` 与后台/前台双页授权 |

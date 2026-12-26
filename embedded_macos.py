@@ -2,6 +2,7 @@ import asyncio
 import concurrent.futures
 import json
 from pathlib import Path
+import sys
 from uuid import UUID, uuid4
 
 import AppKit
@@ -10,7 +11,7 @@ import objc
 import WebKit
 from PyObjCTools import AppHelper
 
-from campus_http import LoginRequired, ServiceError, origin
+from campus_http import LoginRequired, ServiceError, diagnostic_url, origin
 from school_auth import AUTH, seat_callback
 
 
@@ -27,7 +28,10 @@ class SchoolNavigationDelegate(Foundation.NSObject):
                 return
             decide(WebKit.WKNavigationActionPolicyAllow)
             return
-        if not self.owner.allowed(url):
+        permitted = self.owner.allowed(url)
+        print(f"[dev] macOS nav action {'ALLOW' if permitted else 'BLOCK'}: {diagnostic_url(url)}",
+              file=sys.stderr, flush=True)
+        if not permitted:
             secure = seat_callback(url)
             if secure and action.request().HTTPMethod() == "GET" and not self.owner.upgraded:
                 self.owner.upgraded = True
@@ -35,7 +39,8 @@ class SchoolNavigationDelegate(Foundation.NSObject):
                 request = Foundation.NSURLRequest.requestWithURL_(Foundation.NSURL.URLWithString_(secure))
                 view.loadRequest_(request)
                 return
-            self.owner.error = LoginRequired("学校登录页跳转到了未授权的地址，已停止登录。")
+            self.owner.error = LoginRequired(
+                f"学校登录页跳转到了未授权的地址（{diagnostic_url(url)}），已停止登录。")
             decide(WebKit.WKNavigationActionPolicyCancel)
             return
         decide(WebKit.WKNavigationActionPolicyAllow)
@@ -44,7 +49,9 @@ class SchoolNavigationDelegate(Foundation.NSObject):
         if response.isForMainFrame():
             url = str(response.response().URL().absoluteString())
             if not self.owner.allowed(url):
-                self.owner.error = LoginRequired("学校登录页跳转到了未授权的地址，已停止登录。")
+                print(f"[dev] macOS nav response BLOCK: {diagnostic_url(url)}", file=sys.stderr, flush=True)
+                self.owner.error = LoginRequired(
+                    f"学校登录页跳转到了未授权的地址（{diagnostic_url(url)}），已停止登录。")
                 decide(WebKit.WKNavigationResponsePolicyCancel)
                 return
             if self.owner.presented and origin(url) != self.owner.presented_origin:
@@ -231,6 +238,36 @@ class LoginView:
             store.getAllCookies_(collect)
 
         return await on_main(read)
+
+    async def clear_cookies(self, hosts):
+        targets = {host.lstrip(".").lower() for host in hosts}
+
+        def clear(done):
+            store = self.view.configuration().websiteDataStore().httpCookieStore()
+
+            def collect(items):
+                try:
+                    matched = [cookie for cookie in items
+                               if str(cookie.domain()).lstrip(".").lower() in targets]
+                    if not matched:
+                        done()
+                        return
+                    remaining = len(matched)
+
+                    def deleted():
+                        nonlocal remaining
+                        remaining -= 1
+                        if remaining == 0:
+                            done()
+
+                    for cookie in matched:
+                        store.deleteCookie_completionHandler_(cookie, deleted)
+                except Exception as error:
+                    done(error=error)
+
+            store.getAllCookies_(collect)
+
+        await on_main(clear)
 
     async def _release(self, forget):
         clear = forget or not self.persistent

@@ -1,6 +1,7 @@
 import asyncio
 import concurrent.futures
 import json
+import sys
 import threading
 from uuid import uuid4
 
@@ -8,7 +9,7 @@ from webview.platforms.edgechromium import Action, WebView2
 from Microsoft.Web.WebView2.Core import CoreWebView2WebResourceContext, CoreWebView2WebResourceRequestSourceKinds
 from System import DateTimeOffset, Exception as DotNetError, InvalidOperationException
 
-from campus_http import SEATS, LoginRequired, ServiceError, origin
+from campus_http import SEATS, LoginRequired, ServiceError, diagnostic_url, origin
 from library_seats import BOOKINGS
 from school_auth import AUTH, seat_callback
 
@@ -197,14 +198,18 @@ class LoginView:
         self.ready = False
         self.finished = False
         self.navigation = args.NavigationId
-        if not self.allowed(url):
+        permitted = self.allowed(url)
+        print(f"[dev] Windows nav action {'ALLOW' if permitted else 'BLOCK'}: {diagnostic_url(url)}",
+              file=sys.stderr, flush=True)
+        if not permitted:
             args.Cancel = True
             self._hide()
             target = seat_callback(url)
             if target and not self.upgraded and self.allowed(target):
                 self._upgrade(target)
                 return
-            self.error = LoginRequired("学校登录页跳转到了未授权的地址，已停止登录。")
+            self.error = LoginRequired(
+                f"学校登录页跳转到了未授权的地址（{diagnostic_url(url)}），已停止登录。")
 
     def _loaded(self, _, args):
         if args.NavigationId == self.navigation:
@@ -332,6 +337,20 @@ class LoginView:
             return records
 
         return await self._ui(read, collect)
+
+    async def clear_cookies(self, hosts):
+        targets = {host.lstrip(".").lower() for host in hosts}
+
+        def read():
+            return self.view.CoreWebView2.CookieManager.GetCookiesAsync(None)
+
+        def remove(items):
+            manager = self.view.CoreWebView2.CookieManager
+            for item in items:
+                if str(item.Domain).lstrip(".").lower() in targets:
+                    manager.DeleteCookie(item)
+
+        await self._ui(read, remove)
 
     def _form_closing(self, _, args):
         if args.Cancel:

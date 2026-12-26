@@ -1,5 +1,7 @@
 import asyncio
 from datetime import date
+import sys
+import traceback
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -101,7 +103,9 @@ class DesktopTab:
                     cdp = await self.context.new_cdp_session(self.page)
                     try:
                         for origin in {url for group in ORIGINS.values() for url in group} | {
-                            "https://id.tsinghua.edu.cn", "https://idp.tsinghua.edu.cn", "https://info.tsinghua.edu.cn"
+                            "https://id.tsinghua.edu.cn", "https://idp.tsinghua.edu.cn",
+                            "https://info.tsinghua.edu.cn", "https://oauth.tsinghua.edu.cn",
+                            "https://webvpn.tsinghua.edu.cn",
                         }:
                             await cdp.send("Storage.clearDataForOrigin", {"origin": origin, "storageTypes": "all"})
                         await cdp.send("Network.clearBrowserCache")
@@ -142,14 +146,18 @@ class DesktopTab:
             return {"success": True, "report": report, "report_scope": self.scope}
         except asyncio.CancelledError:
             return {"cancelled": True, "error": "查询已停止。"}
-        except httpx.TimeoutException:
-            return {"error": "学校接口响应超时，请重试该栏目。"}
-        except httpx.HTTPError:
-            return {"error": "学校服务连接失败，请检查校园网后重试。"}
+        except httpx.TimeoutException as error:
+            print(f"[dev] read({service}) timeout: {error!r}", file=sys.stderr, flush=True)
+            return {"error": f"学校接口响应超时，请重试该栏目。（{type(error).__name__}: {error}）"}
+        except httpx.HTTPError as error:
+            print(f"[dev] read({service}) http error: {error!r}", file=sys.stderr, flush=True)
+            return {"error": f"学校服务连接失败，请检查校园网后重试。（{type(error).__name__}: {error}）"}
         except (CardQueryRejected, LoginRequired, ServiceError) as error:
+            print(f"[dev] read({service}) {type(error).__name__}: {error}", file=sys.stderr, flush=True)
             return {"error": str(error)}
-        except (KeyError, TypeError, ValueError):
-            return {"error": "学校返回的记录格式异常，无法确认查询结果。"}
+        except (KeyError, TypeError, ValueError) as error:
+            traceback.print_exc(file=sys.stderr)
+            return {"error": f"学校返回的记录格式异常，无法确认查询结果。（{type(error).__name__}: {error}）"}
         finally:
             self.active = None
 

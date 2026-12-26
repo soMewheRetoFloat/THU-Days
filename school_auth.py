@@ -5,10 +5,15 @@ import os
 from contextlib import AsyncExitStack, asynccontextmanager
 from urllib.parse import urlencode, urlsplit
 
-from campus_http import CARD, DISCOVERY, LEARN, LOGIN, ORIGINS, SEATS, SPORTS, LoginRequired, origin
+from campus_http import (
+    CARD, DISCOVERY, LEARN, LOGIN, ORIGINS, SEATS, SPORTS, WEBVPN,
+    LoginRequired, is_oauth_auth_url, is_webvpn_portal_url, needs_webvpn, origin,
+)
 
 
 INFO = "https://info.tsinghua.edu.cn/f/info/gxfw_fg/common/index"
+INFO_HOST = urlsplit(INFO).hostname.lower()
+WEBVPN_PORTAL = WEBVPN + "/"
 AUTH = (LOGIN, "https://idp.tsinghua.edu.cn")
 
 
@@ -98,6 +103,10 @@ READY = {
     "books": "localStorage.getItem('primoExploreJwt') && localStorage.getItem('userInfo') && "
              "document.body.innerText.includes('借阅历史')",
 }
+WEBVPN_READY = (
+    "!document.querySelector('input[type=password], form[action*=\"login\" i]') && "
+    r"/退出|注销|安全退出|我的收藏|我的资源/.test(document.body.innerText.replace(/\s/g,''))"
+)
 
 # 只检查登录方式是否可见，不读取账号、密码和验证码。
 ACCOUNT_FORM = r"""() => {
@@ -124,10 +133,12 @@ INTERACTION = r"""() => {
 }"""
 
 
-async def login_state(page, service, *, foreground, bound=False):
+async def login_state(page, service, *, foreground, bound=False, webvpn=False):
     dest = origin(INFO) if service == "info" else ORIGINS[service][0]
-    state = """({auth, dest, foreground}) => {
-        if (location.origin === dest && document.body && (""" + READY[service] + """)) return 'ready';
+    state = """({auth, dest, webvpn, useWebvpn, foreground}) => {
+        const atWebvpn = useWebvpn && location.origin === webvpn && location.pathname === '/';
+        const atDest = atWebvpn || location.origin === dest;
+        if (atDest && document.body && (atWebvpn ? (""" + WEBVPN_READY + """) : (""" + READY[service] + """))) return 'ready';
         if (!auth.includes(location.origin)) return false;
         if (foreground && !(""" + SELECT_LOGIN + """)()) return false;
         if (!(""" + INTERACTION + """)()) {
@@ -139,7 +150,9 @@ async def login_state(page, service, *, foreground, bound=False):
         return (""" + ACCOUNT_FORM + """)() ? 'account' : 'prompt';
     }"""
     check = await page.wait_for_function(
-        state, arg={"auth": list(AUTH), "dest": dest, "foreground": foreground}, polling=150, timeout=45000)
+        state, arg={"auth": list(AUTH), "dest": dest, "webvpn": WEBVPN,
+                    "useWebvpn": service == "info" and bool(webvpn),
+                    "foreground": foreground}, polling=150, timeout=45000)
     result = await check.json_value()
     if result == "account":
         if bound:
@@ -167,15 +180,21 @@ async def _clear_rejected_token(page, service, headers, rejected):
 
 @asynccontextmanager
 async def interactive_login(context, cookies, url, service, on_prompt, *, bound=False, rejected=None):
-    if url != INFO and origin(url) not in AUTH:
+    info_entry = service == "info" and (
+        url == INFO or is_oauth_auth_url(url) or is_webvpn_portal_url(url)
+    )
+    if not info_entry and origin(url) not in AUTH:
         raise LoginRequired("学校认证入口已变化，请重新登录。")
     shown = False
     pending_rejected = rejected
+    use_webvpn = await needs_webvpn(INFO, INFO_HOST) if service == "info" else False
+    entry = WEBVPN_PORTAL if (service == "info" and use_webvpn and url == INFO) else url
     try:
         async with login_window(context, cookies, background=False) as page:
-            await page.goto(url, wait_until="domcontentloaded")
+            await page.goto(entry, wait_until="domcontentloaded")
             while True:
-                while await login_state(page, service, foreground=True, bound=bound) == "prompt":
+                while await login_state(page, service, foreground=True, bound=bound,
+                                        webvpn=use_webvpn) == "prompt":
                     if not shown:
                         await page.bring_to_front()
                         await on_prompt(True)
