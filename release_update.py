@@ -15,7 +15,6 @@ import tempfile
 import httpx
 
 
-VERSION = "1.0.0"
 REPOSITORY = "soMewheRetoFloat/THU-Days"
 LATEST = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 ASSETS = {"darwin": "THU-Days.dmg", "win32": "THU-Days.exe", "linux": "THU-Days-linux-x86_64.AppImage"}
@@ -34,30 +33,37 @@ def version_numbers(value):
     return tuple(map(int, value.split(".")))
 
 
+VERSION = Path(__file__).with_name("VERSION").read_text(encoding="ascii").strip()
+version_numbers(VERSION)
+
+
 @dataclass(frozen=True)
 class Release:
     version: str
     size: int
     digest: str
+    name: str = ASSETS[sys.platform]
 
     @property
     def url(self):
-        return f"https://github.com/{REPOSITORY}/releases/download/v{self.version}/{ASSETS[sys.platform]}"
+        return f"https://github.com/{REPOSITORY}/releases/download/v{self.version}/{self.name}"
 
     @classmethod
-    def parse(cls, data):
+    def parse(cls, data, name=ASSETS[sys.platform]):
+        if name not in ASSETS.values():
+            raise UpdateError("无法识别此安装包。")
         if data["draft"] is not False or data["prerelease"] is not False or not data["tag_name"].startswith("v"):
             raise UpdateError("这条发布记录不是正式版。")
         version = data["tag_name"][1:]
         version_numbers(version)
-        files = [a for a in data["assets"] if a["name"] == ASSETS[sys.platform]]
+        files = [a for a in data["assets"] if a["name"] == name]
         if len(files) != 1 or files[0]["state"] != "uploaded":
             raise UpdateError("最新版本缺少当前系统的安装包。")
         asset = files[0]
         size, digest = asset["size"], asset["digest"]
         if type(size) is not int or not 0 < size <= LIMIT or not re.fullmatch("sha256:[0-9a-f]{64}", digest):
             raise UpdateError("安装包大小或校验值无效。")
-        release = cls(version, size, digest[7:])
+        release = cls(version, size, digest[7:], name)
         if asset["browser_download_url"] != release.url:
             raise UpdateError("下载地址与发布仓库不符。")
         return release

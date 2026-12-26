@@ -38,6 +38,7 @@ fi
 python -m PyInstaller --name THU-Days --onedir --noupx --log-level WARN \
     --specpath "$release" --distpath "$release" --workpath "$release/work" \
     --add-data "$root/templates:templates" --add-data "$root/static:static" \
+    --add-data "$root/VERSION:." \
     --add-data "$root/sample_dining.json:." --add-data "$root/LICENSE:." --add-data "$root/README.md:." \
     --collect-data tzdata --copy-metadata icalendar --copy-metadata recurring-ical-events \
     --exclude-module native_window --exclude-module webview \

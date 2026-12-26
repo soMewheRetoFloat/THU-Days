@@ -16,6 +16,7 @@ mkdir -p "$stage"
   --osx-bundle-identifier org.thudays.annual --log-level WARN \
   --specpath "$release" --distpath "$release/app" --workpath "$release/work" \
   --add-data "$root/templates:templates" --add-data "$root/static:static" \
+  --add-data "$root/VERSION:." \
   --add-data "$root/sample_dining.json:." --add-data "$root/LICENSE:." --add-data "$root/README.md:." \
   --collect-data tzdata --copy-metadata icalendar --copy-metadata recurring-ical-events \
   --hidden-import embedded_auth --hidden-import embedded_macos \

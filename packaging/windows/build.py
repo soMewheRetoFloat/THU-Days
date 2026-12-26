@@ -25,7 +25,7 @@ FILES = (
     "native_window.py", "school_auth.py", "campus_api.py", "campus_http.py",
     "card_transport.py", "library_seats.py", "campus_imports.py", "campus_calendar.py",
     "campus_history.py", "campus_sports.py",
-    "sample_dining.json", "README.md", "LICENSE", "requirements.txt",
+    "sample_dining.json", "README.md", "LICENSE", "requirements.txt", "VERSION",
 )
 
 

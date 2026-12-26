@@ -98,7 +98,7 @@ func TestWindowsBundle(t *testing.T) {
 		windowsBinary(t, filepath.Join(root, path))
 	}
 	for _, path := range []string{
-		"python312._pth", "python312.zip", "desktop_main.py", "templates/campus.html", "static/login.js",
+		"python312._pth", "python312.zip", "desktop_main.py", "templates/campus.html", "static/login.js", "VERSION",
 		"native_window.py", "school_auth.py", "static/native.js", "webview/__init__.py", "webview/js/api.js",
 		"embedded_auth.py", "embedded_windows.py",
 		"webview/platforms/winforms.py", "webview/platforms/edgechromium.py",
