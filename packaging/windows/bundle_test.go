@@ -85,9 +85,32 @@ func TestWindowsBundle(t *testing.T) {
 		t.Fatal("Windows 程序中缺少完整的资源包")
 	}
 	base := filepath.Join(t.TempDir(), "清华 年度总结")
-	root, err := install(base, "first", bytes.NewReader(payload), int64(len(payload)))
+	const id = "0123456789abcdef0123"
+	old := filepath.Join(base, "abcdef0123456789ABCD")
+	setup := filepath.Join(base, "setup-interrupted")
+	keep := filepath.Join(base, "0123456789abcdef012g")
+	for _, dir := range []string{old, setup, keep} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "data"), payload[:1], 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := []string{"disable-auto-update", "setup-not-a-directory", "aaaaaaaaaaaaaaaaaaaa"}
+	for _, name := range files {
+		if err := os.WriteFile(filepath.Join(base, name), []byte("keep"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := install(base, id, bytes.NewReader(payload), int64(len(payload)))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, dir := range []string{old, setup} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("未清理旧目录 %s，检查结果 %v", dir, err)
+		}
 	}
 	checkAppIcon(t, filepath.Join(root, "static", "THU-Days.ico"))
 	for _, path := range []string{
@@ -121,8 +144,24 @@ func TestWindowsBundle(t *testing.T) {
 			t.Fatalf("Windows 应用应排除 %s，检查结果 %v", path, err)
 		}
 	}
-	second, err := install(base, "first", bytes.NewReader(payload), int64(len(payload)))
+	if err := os.Mkdir(old, 0700); err != nil {
+		t.Fatal(err)
+	}
+	second, err := install(base, id, bytes.NewReader(payload), int64(len(payload)))
 	if err != nil || second != root {
 		t.Fatalf("再次打开失败 %v", err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("复用当前版本时未清理旧目录，检查结果 %v", err)
+	}
+	for _, path := range []string{filepath.Join(root, "pythonw.exe"), filepath.Join(keep, "data")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range files {
+		if data, err := os.ReadFile(filepath.Join(base, name)); err != nil || string(data) != "keep" {
+			t.Fatalf("缓存清理影响了 %s，检查结果 %v", name, err)
+		}
 	}
 }

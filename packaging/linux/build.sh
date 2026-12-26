@@ -11,9 +11,10 @@ build="$root/.thu-days/linux"
 name=THU-Days-linux-x86_64.AppImage
 export TMPDIR="$root/.thu-days/work"
 export PYINSTALLER_CONFIG_DIR="$build/cache"
-export PLAYWRIGHT_BROWSERS_PATH="$build/browsers"
 mkdir -p "$TMPDIR" "$build" "$root/dist"
 release=$(mktemp -d "$build/release.XXXXXXXX")
+trap 'rm -rf -- "$release"' EXIT
+export PLAYWRIGHT_BROWSERS_PATH="$release/browsers"
 appdir="$release/THU-Days.AppDir"
 app="$release/$name"
 

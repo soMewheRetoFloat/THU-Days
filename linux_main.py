@@ -6,6 +6,7 @@ from pathlib import Path
 import uvicorn
 
 from app import app
+from release_update import appimage_path
 from run import HOST, BrowserServer
 
 
@@ -14,8 +15,8 @@ def main():
     parser.add_argument("--check", action="store_true", help="检查窗口与示例报告后退出")
     args = parser.parse_args()
     if args.check and "THU_DAYS_CHECK_APPIMAGE" in os.environ:
-        image = Path(os.environ["APPIMAGE"])
-        if not image.is_absolute() or not image.samefile(os.environ["THU_DAYS_CHECK_APPIMAGE"]):
+        image = appimage_path()
+        if image is None or not image.samefile(os.environ["THU_DAYS_CHECK_APPIMAGE"]):
             raise RuntimeError("未能确认应用更新所需的 AppImage 路径")
     root = Path(__file__).resolve().parent
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(root / "browsers")

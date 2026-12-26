@@ -1,23 +1,77 @@
 import hashlib
+import importlib.util
+import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import unittest
 
 import httpx
+from starlette.responses import FileResponse, RedirectResponse
+from starlette.routing import Route, Router
 
-from release_cli import patch_version
-from release_update import (ASSETS, VERSION, Release, UpdateError, check_url, ensure_unchanged,
-                            file_id, verify, version_numbers)
+import release_cli
+from release_update import (ASSETS, LIMIT, VERSION, Release, UpdateError, UpdateManager, check_url,
+                            download, ensure_unchanged, file_id, locations, verify, version_numbers)
+
+
+ROOT = Path(__file__).resolve().parent
+SOURCE = ROOT / "LICENSE"
+WORK = ROOT / ".thu-days" / "work"
+
+
+def workspace():
+    WORK.mkdir(parents=True, exist_ok=True)
+    return tempfile.TemporaryDirectory(dir=WORK)
+
+
+def release_for(path):
+    return Release(VERSION, path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest())
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_parse_release(self):
+        release = release_for(SOURCE)
+        asset = {"name": release.name, "state": "uploaded", "size": release.size,
+                 "digest": "sha256:" + release.digest, "browser_download_url": release.url}
+        data = {"draft": False, "prerelease": False, "tag_name": "v" + VERSION, "assets": [asset]}
+        self.assertEqual(Release.parse(data), release)
+        for change in ({"draft": True}, {"prerelease": True}, {"tag_name": VERSION},
+                       {"assets": []}, {"assets": [asset, asset]}):
+            with self.subTest(change=change), self.assertRaises(UpdateError):
+                Release.parse(data | change)
+        for change in ({"size": LIMIT + 1}, {"size": 0}, {"digest": None}, {"digest": release.digest},
+                       {"digest": "sha256:" + "z" * 64}, {"browser_download_url": release.url + ".other"}):
+            with self.subTest(change=change), self.assertRaises(UpdateError):
+                Release.parse(data | {"assets": [asset | change]})
+
     def test_patch_version(self):
-        self.assertEqual(patch_version("1.0.0"), "1.0.1")
-        self.assertEqual(patch_version("2.10.99"), "2.10.100")
+        self.assertEqual(release_cli.patch_version("1.0.0"), "1.0.1")
+        self.assertEqual(release_cli.patch_version("2.10.99"), "2.10.100")
         for value in ("v1.0.1", "1.02.1", "1.0.1-rc1", "1.0.99999999"):
             with self.subTest(value=value), self.assertRaises(UpdateError):
-                patch_version(value)
+                release_cli.patch_version(value)
+
+    def test_write_version(self):
+        root = Path(self.enterContext(workspace()))
+        work = root / ".thu-days" / "work"
+        work.mkdir(parents=True)
+        self.addCleanup(setattr, release_cli, "ROOT", release_cli.ROOT)
+        self.addCleanup(setattr, release_cli, "FILE", release_cli.FILE)
+        release_cli.ROOT = root
+        release_cli.FILE = root / "VERSION"
+        release_cli.write_version(b"1.2.3\n")
+        self.assertEqual(release_cli.FILE.read_bytes(), b"1.2.3\n")
+        if os.name == "posix":
+            self.assertEqual(release_cli.FILE.stat().st_mode & 0o777, 0o644)
+        with self.assertRaises(TypeError):
+            release_cli.write_version("1.2.4")
+        self.assertEqual(release_cli.FILE.read_bytes(), b"1.2.3\n")
+        release_cli.FILE = root / "missing" / "VERSION"
+        with self.assertRaises(FileNotFoundError):
+            release_cli.write_version(b"1.2.4\n")
+        self.assertEqual(list(work.iterdir()), [])
 
     def test_stable_versions(self):
         self.assertEqual(version_numbers(VERSION), tuple(int(x) for x in VERSION.split(".")))
@@ -35,13 +89,12 @@ class ReleaseTests(unittest.TestCase):
                 check_url(httpx.URL(url))
 
     def test_verify_file_and_detect_changes(self):
-        source = Path(__file__).with_name("LICENSE")
-        digest = hashlib.sha256(source.read_bytes()).hexdigest()
-        record = Release(VERSION, source.stat().st_size, digest)
+        source = SOURCE
+        record = release_for(source)
         verify(source, record)
         check_url(httpx.URL(record.url))
         self.assertIn(record.url.split("/")[-1], ASSETS.values())
-        with tempfile.TemporaryDirectory() as folder:
+        with workspace() as folder:
             copy = Path(folder) / source.name
             shutil.copyfile(source, copy)
             identity = file_id(copy)
@@ -55,3 +108,135 @@ class ReleaseTests(unittest.TestCase):
                 ensure_unchanged(copy, identity)
             with self.assertRaises(UpdateError):
                 verify(copy, record)
+
+
+class DownloadTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.path = Path(self.enterContext(workspace())) / "download"
+        self.release = release_for(SOURCE)
+        self.urls = []
+        self.redirect = "https://release-assets.githubusercontent.com/asset"
+        app = Router([Route("/{path:path}", self.serve)])
+        self.client = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.ASGITransport(app=app)))
+
+    async def serve(self, request):
+        self.urls.append(str(request.url))
+        if request.url.path == "/asset":
+            return FileResponse(SOURCE)
+        return RedirectResponse(self.redirect)
+
+    async def test_allowed_redirect(self):
+        await download(self.client, self.release, self.path)
+        self.assertEqual(self.urls, [self.release.url, self.redirect])
+        self.assertEqual(self.path.read_bytes(), SOURCE.read_bytes())
+
+    async def test_blocked_redirect(self):
+        self.redirect = "https://github.com.example.org/asset"
+        with self.assertRaisesRegex(UpdateError, "不属于 GitHub"):
+            await download(self.client, self.release, self.path)
+        self.assertEqual(self.urls, [self.release.url])
+        self.assertFalse(self.path.exists())
+
+    async def test_redirect_limit(self):
+        self.redirect = self.release.url
+        with self.assertRaisesRegex(UpdateError, "跳转次数"):
+            await download(self.client, self.release, self.path)
+        self.assertEqual(self.urls, [self.release.url] * 5)
+
+    async def test_stream_limit(self):
+        small = Release(VERSION, self.release.size - 1, self.release.digest)
+        with self.assertRaisesRegex(UpdateError, "超过发布的大小"):
+            await download(self.client, small, self.path)
+        self.assertLessEqual(self.path.stat().st_size, small.size)
+
+
+class UpdateManagerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(workspace()))
+        self.image = self.root / "original.AppImage"
+        self.image.write_bytes(b"original")
+        self.addCleanup(setattr, sys, "platform", sys.platform)
+        sys.platform = "linux"
+        for key in ("APPIMAGE", "XDG_CONFIG_HOME", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+                    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+            if key in os.environ:
+                self.addCleanup(os.environ.__setitem__, key, os.environ.pop(key))
+            else:
+                self.addCleanup(os.environ.pop, key, None)
+        os.environ.update(APPIMAGE=str(self.image), XDG_CONFIG_HOME=str(self.root))
+
+    def test_linux_locations(self):
+        for value in ("", "config", str(self.root)):
+            with self.subTest(config=value):
+                os.environ["XDG_CONFIG_HOME"] = value
+                base = self.root if value == str(self.root) else Path.home() / ".config"
+                self.assertEqual(locations(), (self.image, base / "THU-Days" / "disable-auto-update"))
+                self.assertEqual(UpdateManager.create().target, self.image)
+
+    def test_linux_extracted_app(self):
+        del os.environ["APPIMAGE"]
+        self.assertIsNone(UpdateManager.create())
+        with self.assertRaises(UpdateError):
+            locations()
+        for value in ("", "relative.AppImage"):
+            os.environ["APPIMAGE"] = value
+            self.assertIsNone(UpdateManager.create())
+            with self.assertRaises(UpdateError):
+                locations()
+
+    async def check_proxy_error(self, proxy, message):
+        os.environ["https_proxy"] = proxy
+        manager = UpdateManager.create()
+        for action in ("check", "check", "install"):
+            if action == "install":
+                manager.state = "available"
+                manager.error = None
+                manager.release = release_for(SOURCE)
+            manager.request(action)
+            await manager.task
+            self.assertEqual(manager.state, "error")
+            self.assertIn(message, manager.error)
+
+    @unittest.skipIf(importlib.util.find_spec("socksio"), "已安装 SOCKS 支持")
+    async def test_missing_socks_support(self):
+        await self.check_proxy_error("socks5://127.0.0.1:1080", "SOCKS")
+
+    async def test_invalid_proxy_url(self):
+        await self.check_proxy_error("http://127.0.0.1:invalid", "地址无效")
+
+    async def test_cleanup_error_preserves_proxy_error(self):
+        os.environ["https_proxy"] = "http://127.0.0.1:invalid"
+        manager = UpdateManager.create()
+        manager.folder = self.root / ".thu-update-test"
+        manager.folder.touch()
+        with self.assertLogs("release_update", level="ERROR"):
+            manager.request("check")
+            await manager.task
+        self.assertEqual(manager.state, "error")
+        self.assertIn("地址无效", manager.error)
+
+    def prepared_manager(self):
+        manager = UpdateManager.create()
+        manager.folder = self.root / ".thu-update-test"
+        manager.folder.mkdir()
+        shutil.copyfile(SOURCE, manager.folder / ASSETS["linux"])
+        manager.release = release_for(SOURCE)
+        manager.state = "ready"
+        return manager
+
+    async def test_close_twice(self):
+        manager = self.prepared_manager()
+        await manager.close()
+        await manager.close()
+        self.assertEqual(self.image.read_bytes(), SOURCE.read_bytes())
+        self.assertIsNone(manager.folder)
+        self.assertEqual(manager.state, "closed")
+
+    async def test_close_preserves_changed_target(self):
+        manager = self.prepared_manager()
+        self.image.write_bytes(b"changed")
+        with self.assertLogs("release_update", level="ERROR"):
+            await manager.close()
+        await manager.close()
+        self.assertEqual(self.image.read_bytes(), b"changed")
+        self.assertIsNone(manager.folder)

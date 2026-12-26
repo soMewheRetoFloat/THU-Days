@@ -9,6 +9,7 @@ export PYINSTALLER_CONFIG_DIR="$build/cache"
 mkdir -p "$TMPDIR" "$build" "$root/dist"
 version=$("$python" -B -c 'from release_update import VERSION; print(VERSION)')
 release=$(mktemp -d "$build/release.XXXXXXXX")
+trap 'rm -rf -- "$release"' EXIT
 stage="$release/volume"
 mkdir -p "$stage"
 "$python" -m PyInstaller --name THU-Days --windowed --onedir \

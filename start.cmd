@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
 set "VERSION=0.14.0"
 set "UV=.thu-days\uv-%VERSION%.exe"
@@ -37,9 +37,20 @@ if not exist "%PY%" (
     "%UV%" venv --python 3.12 .thu-days\venv || exit /b 1
 )
 "%UV%" pip install --python "%PY%" -r requirements.txt || exit /b 1
-if /i "%~1"=="--dev" (
-    "%PY%" run.py --dev
-) else (
-    "%PY%" run.py --open
-)
+rem 只在 REM 中展开参数，避免引号和命令分隔符参与命令解析。
+setlocal
+set "PROMPT=$G"
+set "OPTDIR=.thu-days\work\args-%RANDOM%-%RANDOM%"
+mkdir "%OPTDIR%" || exit /b 1
+for %%A in (1) do (
+    echo on
+    for %%B in (1) do rem #%~1#
+    @echo off
+) > "%OPTDIR%\option.txt"
+set "MODE=--open"
+"%SystemRoot%\System32\findstr.exe" /i /r "^[^#]*#--dev#[^#]*$" "%OPTDIR%\option.txt" >nul && set "MODE=--dev"
+del "%OPTDIR%\option.txt"
+rmdir "%OPTDIR%"
+endlocal & set "MODE=%MODE%"
+"%PY%" run.py %MODE%
 exit /b %errorlevel%

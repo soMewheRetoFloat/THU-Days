@@ -70,11 +70,13 @@ def check_workspace(base, content):
 
 def write_version(content):
     # 仅更新纯文本版本号，保留源码和其他工作区内容。
-    with tempfile.NamedTemporaryFile(dir=ROOT / ".thu-days" / "work", delete=False) as temp:
+    with tempfile.NamedTemporaryFile(dir=ROOT / ".thu-days" / "work", delete_on_close=False) as temp:
         temp.write(content)
         temp.flush()
+        os.chmod(temp.name, 0o644)
         os.fsync(temp.fileno())
-    os.replace(temp.name, FILE)
+        temp.close()
+        os.replace(temp.name, FILE)
 
 
 def check_commit(base, commit, tag, content):

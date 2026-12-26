@@ -39,7 +39,11 @@ func launch(check bool) error {
 	}
 	cmd.Dir = root
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("程序未能正常启动。请确认系统已安装 Microsoft Edge WebView2 运行时和 .NET Framework 4.6.2 或更高版本。\n\n%w", err)
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return fmt.Errorf("程序异常退出。如果窗口未能打开，请检查 Microsoft Edge WebView2 运行时和 .NET Framework 4.6.2 或更高版本。\n\n%w", err)
+		}
+		return fmt.Errorf("无法启动 pythonw.exe，请检查程序文件和运行权限。\n\n%w", err)
 	}
 	return nil
 }
