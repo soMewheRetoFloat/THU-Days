@@ -1,7 +1,19 @@
+import hashlib
+
 import campus_api
 from campus_http import LoginRequired, service_client
 from embedded_auth import EmbeddedLogin
 from school_auth import INFO, LABELS, authorize_service, interactive_login, login_window
+
+
+def _token_digest(service, headers):
+    if service == "sports":
+        token = headers.get("token")
+    elif service == "books":
+        token = headers.get("PrimoAuthorization", "").removeprefix("Bearer ")
+    else:
+        return None
+    return hashlib.sha256(token.encode()).digest() if token else None
 
 
 class CampusSession:
@@ -11,6 +23,7 @@ class CampusSession:
         self.account = None
         # 即使最后一个业务会话过期，窗口仍可能保留该账号的报告。
         self.bound = False
+        self.rejected = {}
         self.login = EmbeddedLogin(native) if native is not None else None
 
     def remember_sso(self, cookies):
@@ -29,6 +42,7 @@ class CampusSession:
             # 认证窗口退出成功后，业务会话和账号标记一起生效。
             headers, account, cookies, agent = grant
             self.clients[service] = service_client(service, cookies, agent, headers)
+            self.rejected.pop(service, None)
             if service == "books":
                 self.account = account
             self.bound = True
@@ -48,7 +62,7 @@ class CampusSession:
             step = service
             async with login_window(None, self.cookies, background=True) as background:
                 headers, account, cookies, agent = await authorize_service(
-                    background, step, context, on_prompt, bound=self.bound)
+                    background, step, context, on_prompt, bound=self.bound, rejected=self.rejected.get(step))
                 self.remember_sso(cookies)
                 return headers, account, cookies, agent
         except PlaywrightTimeout as error:
@@ -69,15 +83,31 @@ class CampusSession:
                 self.account = None
             if self.login is not None:
                 self.login.invalidate(service, expired.headers)
+            else:
+                digest = _token_digest(service, expired.headers)
+                if digest is not None:
+                    self.rejected[service] = digest
             await expired.aclose()
             raise
 
     async def close(self, *, forget=False):
-        if self.login is not None:
-            await self.login.close(forget=forget)
-        self.cookies.clear()
-        self.account = None
-        self.bound = False
-        while self.clients:
-            _, client = self.clients.popitem()
-            await client.aclose()
+        first_error = None
+        try:
+            if self.login is not None:
+                await self.login.close(forget=forget)
+        except Exception as error:
+            first_error = error
+        finally:
+            self.cookies.clear()
+            self.account = None
+            self.bound = False
+            self.rejected.clear()
+            while self.clients:
+                _, client = self.clients.popitem()
+                try:
+                    await client.aclose()
+                except Exception as error:
+                    if first_error is None:
+                        first_error = error
+        if first_error is not None:
+            raise first_error

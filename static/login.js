@@ -19,8 +19,8 @@ function syncYear() {
 }
 function saveDates() {
   syncYear();
-  if (start.value && yearPicker.querySelector(`option[value="${start.value.slice(0,4)}"]`)) {
-    reportSession.year = Number(start.value.slice(0,4));
+  if (yearPicker.value !== "custom") {
+    reportSession.year = Number(yearPicker.value);
     sessionStorage.setItem("thu-year", reportSession.year);
   }
   for (const field of [start, end])

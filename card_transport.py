@@ -2,7 +2,15 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 from app import dining_report, fetch_all_records
-from campus_http import CARD, LoginRequired, ServiceError
+from campus_http import CARD, LoginRequired, ServiceError, check_login_page
+
+
+def _json(response):
+    try:
+        return response.json()
+    except ValueError as error:
+        check_login_page(response.text)
+        raise ServiceError("校园卡系统未返回可读取的数据。") from error
 
 
 async def current_account(client):
@@ -10,7 +18,7 @@ async def current_account(client):
                                  headers={"Origin": CARD, "Referer": CARD + "/userinfo"})
     if response.is_redirect:
         raise LoginRequired("校园卡要求重新认证，请重试。")
-    payload = response.json()
+    payload = _json(response)
     if not isinstance(payload, dict) or payload.get("success") is not True:
         raise LoginRequired("校园卡系统未确认登录状态，请重试。")
     info = payload.get("resultData")
@@ -39,7 +47,7 @@ async def card_report(client, start, end):
         )
         if response.is_redirect:
             raise LoginRequired("校园卡登录已过期，请重试。")
-        return response.json()
+        return _json(response)
 
     records = await fetch_all_records(fetch_page, account, start, end)
     return dining_report(records, start, end)

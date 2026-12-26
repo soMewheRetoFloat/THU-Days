@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -147,25 +148,51 @@ async def login_state(page, service, *, foreground, bound=False):
     return result
 
 
+async def _clear_rejected_token(page, service, headers, rejected):
+    if not rejected or service not in ("sports", "books"):
+        return False
+    token = headers.get("token") if service == "sports" else headers.get("PrimoAuthorization", "").removeprefix("Bearer ")
+    if not token or hashlib.sha256(token.encode()).digest() != rejected:
+        return False
+    storage_key = {"sports": "token", "books": "primoExploreJwt"}[service]
+    site = ORIGINS[service][0]
+    cleared = await page.evaluate(
+        "([site, key]) => { if (location.origin !== site) return false; localStorage.removeItem(key); return true; }",
+        [site, storage_key],
+    )
+    if not cleared:
+        raise LoginRequired(f"{LABELS[service]}登录页面发生变化，请重试。")
+    return True
+
+
 @asynccontextmanager
-async def interactive_login(context, cookies, url, service, on_prompt, *, bound=False):
+async def interactive_login(context, cookies, url, service, on_prompt, *, bound=False, rejected=None):
     if url != INFO and origin(url) not in AUTH:
         raise LoginRequired("学校认证入口已变化，请重新登录。")
     shown = False
+    pending_rejected = rejected
     try:
         async with login_window(context, cookies, background=False) as page:
             await page.goto(url, wait_until="domcontentloaded")
-            while await login_state(page, service, foreground=True, bound=bound) == "prompt":
-                if not shown:
-                    await page.bring_to_front()
-                    await on_prompt(True)
-                    shown = True
-                # 等待本人操作期间不限制时长。离开认证站后只等待校方确认结果。
-                await page.wait_for_function("""auth => !auth.includes(location.origin) ||
-                    (document.body && (""" + ACCOUNT_FORM + """)() && """ +
-                    json.dumps(bound) + ")", arg=list(AUTH), timeout=0)
-                if origin(page.url) in AUTH:
-                    raise LoginRequired(NEW_ACCOUNT)
+            while True:
+                while await login_state(page, service, foreground=True, bound=bound) == "prompt":
+                    if not shown:
+                        await page.bring_to_front()
+                        await on_prompt(True)
+                        shown = True
+                    # 等待本人操作期间不限制时长。离开认证站后只等待校方确认结果。
+                    await page.wait_for_function("""auth => !auth.includes(location.origin) ||
+                        (document.body && (""" + ACCOUNT_FORM + """)() && """ +
+                        json.dumps(bound) + ")", arg=list(AUTH), timeout=0)
+                    if origin(page.url) in AUTH:
+                        raise LoginRequired(NEW_ACCOUNT)
+                if pending_rejected and service in ("sports", "books"):
+                    headers, _ = await service_grant(page, service)
+                    if await _clear_rejected_token(page, service, headers, pending_rejected):
+                        pending_rejected = None
+                        await start_service(page, service)
+                        continue
+                break
             yield page
     finally:
         if shown:
@@ -229,14 +256,23 @@ async def service_grant(page, service):
     return {}, None
 
 
-async def authorize_service(background, service, context, on_prompt, *, bound=False):
+async def authorize_service(background, service, context, on_prompt, *, bound=False, rejected=None):
     await start_service(background, service)
     async with AsyncExitStack() as windows:
         page = background
         if await login_state(background, service, foreground=False, bound=bound) == "prompt":
             cookies = await background.context.cookies([*AUTH, *ORIGINS[service]])
             page = await windows.enter_async_context(
-                interactive_login(context, cookies, background.url, service, on_prompt, bound=bound))
+                interactive_login(context, cookies, background.url, service, on_prompt, bound=bound, rejected=rejected))
             await background.context.add_cookies(await page.context.cookies(list(AUTH)))
         headers, account = await service_grant(page, service)
+        if page is background and await _clear_rejected_token(background, service, headers, rejected):
+            await start_service(background, service)
+            if await login_state(background, service, foreground=False, bound=bound) == "prompt":
+                cookies = await background.context.cookies([*AUTH, *ORIGINS[service]])
+                page = await windows.enter_async_context(
+                    interactive_login(context, cookies, background.url, service, on_prompt,
+                                      bound=bound, rejected=rejected))
+                await background.context.add_cookies(await page.context.cookies(list(AUTH)))
+            headers, account = await service_grant(page, service)
         return headers, account, await page.context.cookies(), await page.evaluate("navigator.userAgent")

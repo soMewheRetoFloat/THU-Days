@@ -21,7 +21,13 @@ class SchoolNavigationDelegate(Foundation.NSObject):
             decide(WebKit.WKNavigationActionPolicyCancel)
             return
         url = str(action.request().URL().absoluteString())
-        if target.isMainFrame() and not self.owner.allowed(url):
+        if not target.isMainFrame():
+            if url.lower().startswith("http://"):
+                decide(WebKit.WKNavigationActionPolicyCancel)
+                return
+            decide(WebKit.WKNavigationActionPolicyAllow)
+            return
+        if not self.owner.allowed(url):
             secure = seat_callback(url)
             if secure and action.request().HTTPMethod() == "GET" and not self.owner.upgraded:
                 self.owner.upgraded = True
@@ -44,15 +50,15 @@ class SchoolNavigationDelegate(Foundation.NSObject):
             if self.owner.presented and origin(url) != self.owner.presented_origin:
                 # 在 WebKit 绘制新页面之前隐藏登录控件。
                 self.owner.dismiss()
-        if not response.canShowMIMEType():
+        if response.isForMainFrame() and not response.canShowMIMEType():
             self.owner.error = ServiceError("学校登录页没有返回可显示的网页。")
             decide(WebKit.WKNavigationResponsePolicyCancel)
             return
         decide(WebKit.WKNavigationResponsePolicyAllow)
 
     def webView_didFailProvisionalNavigation_withError_(self, view, navigation, error):
-        # 同一页发出下一次导航时，WebKit 会取消前一次请求。
-        if error.code() != Foundation.NSURLErrorCancelled:
+        # 同一页发出下一次导航时，WebKit 会取消前一次请求；保留响应阶段已记录的授权错误。
+        if error.code() != Foundation.NSURLErrorCancelled and self.owner.error is None:
             self.owner.error = ServiceError(f"无法连接学校认证页，网络错误 {error.code()}。")
 
     def webView_didFailNavigation_withError_(self, view, navigation, error):
@@ -107,10 +113,11 @@ def development_identifier():
 
 
 class LoginView:
-    def __init__(self, window, allowed, *, persistent=False):
+    def __init__(self, window, allowed, *, persistent=False, forgetting=False):
         self.window = window
         self.allowed = allowed
         self.persistent = persistent
+        self.forgetting = forgetting
         self.error = None
         self.view = None
         self.delegate = None
@@ -157,6 +164,8 @@ class LoginView:
 
     async def navigate(self, url):
         def load(done):
+            if self.presented and origin(url) != self.presented_origin:
+                self.dismiss()
             if not self.allowed(url):
                 raise LoginRequired("学校登录地址无效。")
             self.upgraded = False
@@ -271,5 +280,8 @@ class LoginView:
 
     async def close(self, *, forget=False):
         if self.closing is None:
-            self.closing = asyncio.create_task(self._release(forget))
+            self.forgetting = forget or self.forgetting
+            self.closing = asyncio.create_task(self._release(self.forgetting))
+        elif self.persistent and forget and not self.forgetting:
+            raise ServiceError("认证控件已关闭，无法清除开发版的学校登录状态。")
         await asyncio.shield(self.closing)

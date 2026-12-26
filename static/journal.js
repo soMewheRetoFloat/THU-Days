@@ -19,17 +19,27 @@ function storeRows(rows) {
 }
 
 function add(rows) {
-  const known = new Set(records.map(row => reportSession.rowKey(row, section)));
-  const fresh = [];
+  const byKey = new Map(records.map((row, index) => [reportSession.rowKey(row, section), index]));
+  const next = [...records];
+  let added = 0;
   for (const row of rows) {
     const key = reportSession.rowKey(row, section);
-    if (known.has(key)) continue;
-    known.add(key);
-    fresh.push(row);
+    if (byKey.has(key)) {
+      const existingIndex = byKey.get(key);
+      const existing = next[existingIndex];
+      if (existing.auto) {
+        const upgraded = { ...existing, ...row };
+        delete upgraded.auto;
+        next[existingIndex] = upgraded;
+        added++;
+      }
+      continue;
+    }
+    byKey.set(key, next.length);
+    next.push(row);
+    added++;
   }
-  const added = fresh.length;
   if (added) {
-    const next = [...records, ...fresh];
     next.sort((a, b) => (b.day + b.time).localeCompare(a.day + a.time));
     storeRows(next);
   }

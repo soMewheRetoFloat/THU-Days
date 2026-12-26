@@ -21,7 +21,7 @@ class DesktopTab:
         self.active = None
         self.resetting = None
         self.session = CampusSession(native)
-        self.updates = UpdateManager() if packaged else None
+        self.updates = UpdateManager.create() if packaged else None
         self.check = check
 
     async def start(self):
@@ -89,19 +89,31 @@ class DesktopTab:
             self.resetting = None
 
     async def _forget(self):
-        await self.session.close(forget=True)
-        if self.context:
-            await self.context.clear_cookies()
-            cdp = await self.context.new_cdp_session(self.page)
+        first_error = None
+        try:
             try:
-                for origin in {url for group in ORIGINS.values() for url in group} | {
-                    "https://id.tsinghua.edu.cn", "https://idp.tsinghua.edu.cn", "https://info.tsinghua.edu.cn"
-                }:
-                    await cdp.send("Storage.clearDataForOrigin", {"origin": origin, "storageTypes": "all"})
-                await cdp.send("Network.clearBrowserCache")
-            finally:
-                await cdp.detach()
-        self.scope = uuid4().hex
+                await self.session.close(forget=True)
+            except Exception as error:
+                first_error = error
+            if self.context:
+                try:
+                    await self.context.clear_cookies()
+                    cdp = await self.context.new_cdp_session(self.page)
+                    try:
+                        for origin in {url for group in ORIGINS.values() for url in group} | {
+                            "https://id.tsinghua.edu.cn", "https://idp.tsinghua.edu.cn", "https://info.tsinghua.edu.cn"
+                        }:
+                            await cdp.send("Storage.clearDataForOrigin", {"origin": origin, "storageTypes": "all"})
+                        await cdp.send("Network.clearBrowserCache")
+                    finally:
+                        await cdp.detach()
+                except Exception as error:
+                    if first_error is None:
+                        first_error = error
+        finally:
+            self.scope = uuid4().hex
+        if first_error is not None:
+            raise first_error
         return True
 
     async def read(self, source, service, start, end):
@@ -142,11 +154,25 @@ class DesktopTab:
             self.active = None
 
     async def close(self):
+        first_error = None
         if self.resetting:
-            await asyncio.shield(self.resetting)
+            try:
+                await asyncio.shield(self.resetting)
+            except Exception as error:
+                first_error = error
         if self.active:
             self.active.cancel()
             await asyncio.gather(self.active, return_exceptions=True)
-        await self.session.close()
+        try:
+            await self.session.close()
+        except Exception as error:
+            if first_error is None:
+                first_error = error
         if self.updates:
-            await self.updates.close()
+            try:
+                await self.updates.close()
+            except Exception as error:
+                if first_error is None:
+                    first_error = error
+        if first_error is not None:
+            raise first_error

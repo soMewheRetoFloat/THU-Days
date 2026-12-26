@@ -30,7 +30,7 @@ def _cookies(items):
 
 
 class LoginView:
-    def __init__(self, window, allowed, *, persistent=False):
+    def __init__(self, window, allowed, *, persistent=False, forgetting=False):
         self.window = window
         self.form = window.native
         self.allowed = allowed
@@ -39,7 +39,7 @@ class LoginView:
         self.profile_name = "thudaysdev" if persistent else "thudays" + uuid4().hex
         self.profile = None
         self.closing = None
-        self.forgetting = False
+        self.forgetting = forgetting
         self.close_after_clear = False
         self.closed = threading.Event()
         self.error = None
@@ -382,7 +382,7 @@ class LoginView:
 
     async def close(self, *, forget=False):
         if self.closing is None:
-            self.forgetting = forget
+            self.forgetting = forget or self.forgetting
             self.closing = asyncio.create_task(self._release())
         elif self.persistent and forget and not self.forgetting:
             raise ServiceError("认证控件已关闭，无法清除开发版的学校登录状态。")

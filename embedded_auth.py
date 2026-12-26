@@ -99,7 +99,7 @@ class EmbeddedLogin:
         if token:
             self.rejected[service] = hashlib.sha256(token.encode()).digest()
 
-    async def start(self):
+    async def start(self, *, forgetting=False):
         if self.view is not None:
             return
         if sys.platform == "darwin":
@@ -108,7 +108,7 @@ class EmbeddedLogin:
             from embedded_windows import LoginView
         else:
             raise ServiceError("当前系统不支持此认证控件。")
-        view = LoginView(self.native.window, allowed, persistent=self.native.development)
+        view = LoginView(self.native.window, allowed, persistent=self.native.development, forgetting=forgetting)
         await view.start()
         self.view = view
 
@@ -122,11 +122,17 @@ class EmbeddedLogin:
         await self.view.visible(host)
 
     async def hide(self):
-        if self.host:
+        if not self.host:
+            return
+        if self.native.stopping.is_set() or self.view is None:
             self.host = ""
-            if not self.native.stopping.is_set():
-                await self.view.visible("")
-                await self.native.auth(False)
+            return
+        try:
+            await self.view.visible("")
+            await self.native.auth(False)
+        finally:
+            if self.view is None or not self.view.presented:
+                self.host = ""
 
     async def authenticate(self, service, *, bound):
         self.step = service
@@ -198,13 +204,15 @@ class EmbeddedLogin:
                 await self.view.navigate("about:blank")
 
     async def close(self, *, forget=False):
-        if forget and self.native.development and self.view is None:
-            # 开发版刚启动时，也可以直接清除上次保留的登录状态。
-            await self.start()
-        if self.view is not None:
-            await self.view.close(forget=forget)
+        try:
+            if forget and self.native.development and self.view is None:
+                # 开发版刚启动时，也可以直接清除上次保留的登录状态。
+                await self.start(forgetting=True)
+            if self.view is not None:
+                await self.view.close(forget=forget)
+        finally:
             self.view = None
-        self.signed_in = False
-        self.rejected.clear()
-        self.host = ""
-        self.step = None
+            self.signed_in = False
+            self.rejected.clear()
+            self.host = ""
+            self.step = None

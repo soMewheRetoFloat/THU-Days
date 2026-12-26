@@ -1,11 +1,13 @@
 import csv
 import io
 import math
+import re
 import unicodedata
+import zlib
 from contextlib import closing
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timezone
 from pathlib import Path
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 from zoneinfo import ZoneInfo
 
 import recurring_ical_events
@@ -15,7 +17,14 @@ from openpyxl import load_workbook
 
 MAX_ROWS = 20_000
 MAX_COLUMNS = 128
+MAX_EXCEL_BYTES = 32 * 1024 * 1024
 CAMPUS_ZONE = ZoneInfo("Asia/Shanghai")
+MONTH_DAYS = {1: 31, 2: 29, 3: 31, 4: 30, 5: 31, 6: 30, 7: 31, 8: 31, 9: 30, 10: 31, 11: 30, 12: 31}
+WEEKDAY_CODES = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
+ALLOWED_RULE_KEYS = {"FREQ", "INTERVAL", "COUNT", "UNTIL", "BYDAY", "BYMONTH", "BYMONTHDAY",
+                     "BYHOUR", "BYMINUTE", "BYSECOND", "WKST"}
+RULE_SPAN_YEARS = {"DAILY": 10, "WEEKLY": 30, "MONTHLY": 100, "YEARLY": 100}
+BYDAY_PATTERN = re.compile(r"^(?:([+-]?[1-5]))?(MO|TU|WE|TH|FR|SA|SU)$")
 NAMES = {
     "courses": ("课程名称", "课程名", "课程", "科目", "course", "summary"),
     "sports": ("运动项目", "运动类型", "运动名称", "运动", "项目", "活动类型", "sport", "activity"),
@@ -75,11 +84,20 @@ def _excel_rows(data):
     try:
         with ZipFile(io.BytesIO(data)) as archive:
             parts = archive.infolist()
-            if len(parts) > 1000 or sum(part.file_size for part in parts) > 32 * 1024 * 1024:
+            if len(parts) > 1000 or sum(part.file_size for part in parts) > MAX_EXCEL_BYTES:
                 raise ValueError("工作簿过大，请只导出需要的工作表")
             if any(part.flag_bits & 1 for part in parts):
                 raise ValueError("请导出未加密的工作簿")
-    except BadZipFile as exc:
+            if any(part.compress_type not in (ZIP_STORED, ZIP_DEFLATED) for part in parts):
+                raise ValueError("工作簿使用了不支持的压缩格式，请重新另存为标准 XLSX 文件")
+            total = 0
+            for part in parts:
+                with archive.open(part) as stream:
+                    while chunk := stream.read(65536):
+                        total += len(chunk)
+                        if total > MAX_EXCEL_BYTES:
+                            raise ValueError("工作簿过大，请只导出需要的工作表")
+    except (BadZipFile, zlib.error, EOFError) as exc:
         raise ValueError("请使用有效的 XLSX 工作簿") from exc
     try:
         with closing(load_workbook(io.BytesIO(data), read_only=True, data_only=True, keep_links=False)) as book:
@@ -163,7 +181,12 @@ def _table(module, rows, year):
                 raise ValueError("数据列数超过表头列数，请检查分隔符")
             fields = {k: row[i] if i is not None and i < len(row) else None for k, i in columns.items()}
             day, clock = _date_time(fields["stamp"], fields["clock"])
-            name = _name(fields["name"])
+            raw_name = fields["name"]
+            if type(raw_name) is int:
+                raw_name = str(raw_name)
+            elif type(raw_name) is float and math.isfinite(raw_name):
+                raw_name = str(int(raw_name)) if raw_name.is_integer() else str(raw_name)
+            name = _name(raw_name)
             minutes = _number(fields["minutes"], minutes=True)
             km = _number(fields["km"])
         except ValueError as exc:
@@ -197,11 +220,61 @@ def _calendar(data, year):
             raise ValueError(f"日历第 {index} 项缺少课程名称或开始日期")
         if "TZID" in event["DTSTART"].params and getattr(event.start, "tzinfo", None) is None:
             raise ValueError(f"日历第 {index} 项的时区无法识别")
+        start_local = _local(event.start)
+        start_year = start_local.year
+        # dateutil.rrule 按 DTSTART 原时区展开，星期校验须使用 event.start 自身时区。
+        start_weekday = WEEKDAY_CODES[event.start.weekday()]
         for rule in event.rrules:
-            if (rule["FREQ"][0] not in ("DAILY", "WEEKLY", "MONTHLY", "YEARLY")
-                    or rule.get("INTERVAL", [1])[0] < 1
+            freq = rule.get("FREQ", [None])[0]
+            interval = rule.get("INTERVAL", [1])[0]
+            counts = rule.get("COUNT")
+            if (freq not in RULE_SPAN_YEARS
+                    or not set(rule).issubset(ALLOWED_RULE_KEYS)
+                    or isinstance(interval, bool) or not isinstance(interval, int) or interval < 1
+                    or (counts is not None and (len(counts) != 1 or isinstance(counts[0], bool)
+                                                or not isinstance(counts[0], int)
+                                                or not 1 <= counts[0] <= MAX_ROWS))
                     or any(len(rule.get(k, [])) > 1 for k in ("BYHOUR", "BYMINUTE", "BYSECOND"))):
                 raise ValueError(f"日历第 {index} 项的重复规则不适用于课表，请按天或按周导出")
+            if abs(start_year - year) > RULE_SPAN_YEARS[freq]:
+                raise ValueError(f"日历第 {index} 项的重复起始年份距离所选年份过远，请按学期导出")
+            months = rule.get("BYMONTH")
+            monthdays = rule.get("BYMONTHDAY")
+            if months is not None and any(isinstance(m, bool) or not isinstance(m, int) or not 1 <= m <= 12 for m in months):
+                raise ValueError(f"日历第 {index} 项的重复月份无效")
+            if monthdays is not None and any(isinstance(d, bool) or not isinstance(d, int) or d == 0 or abs(d) > 31 for d in monthdays):
+                raise ValueError(f"日历第 {index} 项的重复日期无效")
+            if months is not None and monthdays is not None:
+                if not any(1 <= abs(d) <= MONTH_DAYS[m] for m in months for d in monthdays):
+                    raise ValueError(f"日历第 {index} 项的重复规则没有有效日期")
+            if freq == "DAILY" and (months is not None or monthdays is not None):
+                raise ValueError(f"日历第 {index} 项的按天重复规则包含月或日筛选，不适用于课表")
+            if freq == "WEEKLY" and monthdays is not None:
+                raise ValueError(f"日历第 {index} 项的按周重复规则包含按日筛选，不适用于课表")
+            bydays = rule.get("BYDAY")
+            if bydays is not None:
+                parsed_weekdays = set()
+                for token in bydays:
+                    match = BYDAY_PATTERN.fullmatch(str(token).upper())
+                    if not match or (freq == "DAILY" and match.group(1) is not None):
+                        raise ValueError(f"日历第 {index} 项的重复星期规则不适用于课表")
+                    parsed_weekdays.add(match.group(2))
+                if freq == "DAILY" and interval % 7 == 0 and start_weekday not in parsed_weekdays:
+                    raise ValueError(f"日历第 {index} 项的按天重复规则没有匹配的星期")
+            if counts is None:
+                # 限制无终止或过远终止的重复规则在目标年份后尽快停止展开。
+                if isinstance(event.start, datetime):
+                    cap = datetime(year + 1, 1, 3, tzinfo=timezone.utc) if event.start.tzinfo is not None else datetime(year + 1, 1, 3)
+                else:
+                    cap = date(year + 1, 1, 3)
+                until_values = rule.get("UNTIL")
+                if not until_values:
+                    rule["UNTIL"] = [cap]
+                else:
+                    current_until = until_values[0]
+                    until_date = _local(current_until).date() if isinstance(current_until, datetime) else current_until
+                    if until_date > date(year + 1, 1, 3):
+                        rule["UNTIL"] = [cap]
 
     begin = datetime(year, 1, 1, tzinfo=CAMPUS_ZONE)
     end = datetime(year + 1, 1, 1, tzinfo=CAMPUS_ZONE)

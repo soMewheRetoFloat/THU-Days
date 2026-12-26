@@ -42,12 +42,13 @@ def check_login_page(text):
 
 
 def service_cookies(origins, cookies):
-    hosts = {urlsplit(url).hostname for url in origins}
+    hosts = {urlsplit(url).hostname.lower() for url in origins}
     jar = CookieJar(DefaultCookiePolicy(strict_ns_domain=DefaultCookiePolicy.DomainStrictNonDomain))
     for entry in cookies:
-        domain = entry["domain"]
+        domain = entry["domain"].lower()
         shared = domain.startswith(".")
-        if domain not in hosts and not (shared and any(host.endswith(domain) for host in hosts)):
+        matched = (domain.lstrip(".") in hosts or any(host.endswith(domain) for host in hosts)) if shared else domain in hosts
+        if not matched:
             continue
         expiry = entry["expires"]
         jar.set_cookie(Cookie(

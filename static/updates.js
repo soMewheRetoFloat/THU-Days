@@ -72,6 +72,7 @@
       render(await window.thuDaysUpdate(action));
     } catch (error) {
       if (action === "enable" || action === "disable") auto.checked = action === "disable";
+      auto.disabled = false;
       check.hidden = check.disabled = false;
       check.textContent = "重试";
       install.hidden = true;

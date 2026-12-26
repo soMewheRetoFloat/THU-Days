@@ -25,6 +25,10 @@ class NativeServer(uvicorn.Server):
         self.home = home
         self.ready = concurrent.futures.Future()
         self.stopping = threading.Event()
+        self._cleanup_lock = threading.Lock()
+        self._cleanup_started = False
+        self._closed_loop = False
+        self._destroy_after_cleanup = False
         self.cleanup = None
 
     async def main_loop(self):
@@ -35,17 +39,46 @@ class NativeServer(uvicorn.Server):
             self.ready.set_result(None)
             await super().main_loop()
         finally:
-            if self.cleanup is None:
-                await self.tab.close()
-            else:
-                await asyncio.wrap_future(self.cleanup)
+            with self._cleanup_lock:
+                task = self.cleanup
+                if task is None:
+                    self._cleanup_started = True
+            try:
+                if task is None:
+                    await self.tab.close()
+                else:
+                    await asyncio.wrap_future(task)
+            finally:
+                with self._cleanup_lock:
+                    self._closed_loop = True
+                    destroy = self._destroy_after_cleanup
+                    self._destroy_after_cleanup = False
+                if destroy and self.window is not None and not self.window.events.closed.is_set():
+                    self.window.destroy()
 
     def close_window(self):
         # WebKit 清理网站数据的回调依赖主线程，清理完成后再关闭原生窗口。
-        if self.cleanup is None:
-            self.stopping.set()
-            self.cleanup = asyncio.run_coroutine_threadsafe(self.tab.close(), self.loop)
-            self.cleanup.add_done_callback(lambda future: self.window.destroy())
+        self.stopping.set()
+        with self._cleanup_lock:
+            if self.cleanup is not None:
+                task = None
+                should_destroy = False
+            elif self._closed_loop:
+                task = None
+                should_destroy = True
+            elif self._cleanup_started:
+                self._destroy_after_cleanup = True
+                task = None
+                should_destroy = False
+            else:
+                self._cleanup_started = True
+                self.cleanup = asyncio.run_coroutine_threadsafe(self.tab.close(), self.loop)
+                task = self.cleanup
+                should_destroy = False
+        if task is not None:
+            task.add_done_callback(lambda future: self.window.destroy())
+        elif should_destroy and self.window is not None and not self.window.events.closed.is_set():
+            self.window.destroy()
         return False
 
     def stop(self):
@@ -63,10 +96,13 @@ class NativeServer(uvicorn.Server):
         await asyncio.to_thread(self.window.run_js, script)
 
     def desktop(self, action, params):
+        rejected = False if action in ("Reset", "Cancel", "Finish") else {"error": "请从本应用窗口发起查询。"}
+        if self.stopping.is_set():
+            return rejected
         # 调用来源只取自系统窗口，页面脚本无权指定来源地址。
         source = self.window.get_current_url()
         if not source or not self.tab.local(source) or self.stopping.is_set():
-            return {"error": "请从本应用窗口发起查询。"}
+            return rejected
         return asyncio.run_coroutine_threadsafe(self.dispatch(source, action, params), self.loop).result()
 
     async def dispatch(self, source, action, params):

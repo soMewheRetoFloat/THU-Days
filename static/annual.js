@@ -243,7 +243,11 @@
   }
 
   function save() {
-    sessionStorage.setItem(key, JSON.stringify(state));
+    try {
+      sessionStorage.setItem(key, JSON.stringify(state));
+    } catch (error) {
+      state.error = describe(error);
+    }
     draw();
   }
 
