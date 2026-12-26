@@ -80,6 +80,8 @@ def check_panel(proc, version, read, install, path):
             text = read()
             if "重新检查" in text or "重试" in text:
                 raise RuntimeError("更新面板报告操作失败")
+            if "检查更新时会连接 GitHub" in text:
+                raise RuntimeError("更新面板未取得 GitHub 最新版本信息")
             return f"当前版本 {version}" in text and status in text
 
         wait_until(proc, matches, f"等待当前版本 {version} 显示「{status}」", timeout)
@@ -159,12 +161,21 @@ def linux(path, version, env):
         keys("ctrl+a", "ctrl+c")
         return subprocess.check_output([*clipboard, "-o"], text=True, timeout=5)
 
+    def home_ready():
+        text = read()
+        return all(label in text for label in ("切换账号", "更新", "一键生成年度总结"))
+
     def install():
         # Escape 将焦点送回更新按钮。再次展开后依次经过自动检查、检查更新、下载并更新。
-        keys("Escape", "Return", "Tab", "Tab", "Tab", "Return")
+        keys("Escape", "space", "Tab", "Tab", "Tab", "space")
 
-    # 两个版本的首页均按品牌、六个栏目、年份、切换账号、更新的顺序导航。
-    keys(*(["Tab"] * 10), "Return")
+    # 窗口标题先于首页脚本就绪。等页面能响应键盘并显示控件后再开始导航。
+    wait_until(proc, home_ready, "等待首页显示更新按钮并响应复制", 25)
+    print("首页已显示切换账号、更新和年度总结按钮")
+    # 品牌、六个栏目、年份、切换账号、更新。
+    keys(*(["Tab"] * 10), "space")
+    wait_until(proc, lambda: "应用更新" in read(), "等待展开应用更新面板", 15)
+    print("已展开应用更新面板")
     check_panel(proc, version, read, install, path)
     keys("ctrl+w")
     return proc
