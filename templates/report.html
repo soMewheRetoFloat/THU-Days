@@ -4,7 +4,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>食堂消费账本 · {{ project_name }}</title>
+    <title>校园卡消费账本 · {{ project_name }}</title>
     <link rel="icon" href="/static/THU-Days.ico" />
     <link rel="stylesheet" href="/static/site.css" />
     <link rel="stylesheet" href="/static/campus.css" />
@@ -27,16 +27,23 @@
       <section class="mast">
         <div>
           <div class="period" id="period"></div>
-          <h1>食堂消费账单</h1>
+          <div class="mast-head">
+            <h1 id="ledgerTitle">校园卡消费账本</h1>
+            <div class="switch ledger-switch" id="ledgerSwitch" role="group" aria-label="消费分类" hidden>
+              <button type="button" data-ledger="dining" aria-pressed="true">食堂消费</button>
+              <button type="button" data-ledger="dorm" aria-pressed="false">宿舍消费</button>
+            </div>
+          </div>
         </div>
-        <div id="metrics" class="metrics"></div>
+        <div id="metrics" class="metrics" hidden></div>
       </section>
       <div id="empty" hidden></div>
+      <div id="ledgerEmpty" class="ledger-empty" role="status" hidden></div>
       <div id="content" hidden>
         <div class="layout">
           <aside class="ticket">
             <div class="ticket-head">
-              <span>清华食堂</span>
+              <span id="ticketEyebrow">清华食堂</span>
               <h2 id="ticketTitle"></h2>
               <small id="ticketDate"></small>
             </div>
@@ -66,9 +73,9 @@
               <label
                 >统计范围
                 <select id="scope">
-                  <option value="grouped">食堂与档口</option>
-                  <option value="halls">食堂总览</option>
-                  <option value="stalls">全部档口</option>
+                  <option id="scopeGrouped" value="grouped">食堂与档口</option>
+                  <option id="scopeHalls" value="halls">食堂总览</option>
+                  <option id="scopeStalls" value="stalls">全部档口</option>
                   <optgroup
                     id="hallChoices"
                     label="单个食堂"

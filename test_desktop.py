@@ -7,13 +7,15 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 import httpx
 import uvicorn
+from bs4 import BeautifulSoup
 
-from app import CardQueryRejected, analyze_records, app, check_card_page
+from app import CardQueryRejected, analyze_records, app, check_card_page, dining_report, dorm_report
 from campus_api import query
 from campus_calendar import course_report
 from campus_http import (
@@ -26,7 +28,268 @@ from desktop import DesktopTab
 from embedded_auth import ENTRIES, EmbeddedLogin, NavigationPolicy, allowed
 from library_seats import BOOKINGS, PAGE_SIZE, _booking_target
 from native_window import NativeServer
-from school_auth import INFO, INFO_HOST, _clear_rejected_token, login_state, seat_callback
+from school_auth import (
+    AUTH, INFO, INFO_HOST, _clear_rejected_token, _route_auth_links, external_auth_url, login_state, seat_callback,
+)
+
+
+class AuthLinkTests(unittest.TestCase):
+    def test_external_auth_url(self):
+        for site in AUTH:
+            for path in ("/f/recovery/password/reset", "/f/activation/start", "/ui/activation/start",
+                         "/f/register/start", "/F/HELP/index", "/res/pdf/SMRZ_guide_cn.pdf", "/guide.PDF?v=1"):
+                self.assertEqual(external_auth_url(site + path), site + path)
+            for path in ("/do/off/ui/auth/login/check", "/f/common/public/locale/change", "/idp/sso",
+                         "/cas/login", "/f/login?next=/res/a.pdf", "/f/recovery-other/", "/do/off/ui/auth/webauthn"):
+                self.assertIsNone(external_auth_url(site + path, user_link=True), path)
+        for url in ("https://tsinghua.edu.cn/", "https://www.tsinghua.edu.cn/help", WEBVPN + "/",
+                    OAUTH + "/thu-oauth/auth", INFO):
+            self.assertIsNone(external_auth_url(url))
+            self.assertEqual(external_auth_url(url, new_window=True), url)
+            self.assertEqual(external_auth_url(url, user_link=True), url)
+        for url in ("", "/f/help/", "https:///res/a", "http://id.tsinghua.edu.cn/res/a",
+                    "https://@id.tsinghua.edu.cn/", "https://user:pwd@tsinghua.edu.cn/",
+                    "https://nottsinghua.edu.cn/", "https://id.tsinghua.edu.cn.example.org/",
+                    "https://example.org\\.tsinghua.edu.cn/", "https://[invalid/", AUTH[0] + ":bad/",
+                    AUTH[0] + ":8443/do/off/ui/auth/login/check", "https://tsinghua.edu.cn:8443/",
+                    "mailto:its@tsinghua.edu.cn", "tel:01062784859",
+                    *(AUTH[0] + "/res/" + part for part in ("../a", "..;v=1/a", "%2e%2E/a", "%252e%252e/a",
+                                                          "a\\b", "a%5cb", "a b", "a\nb", "a\x7fb"))):
+            self.assertIsNone(external_auth_url(url, new_window=True, user_link=True), url)
+
+    @unittest.skipUnless(sys.platform == "darwin", "需要 macOS WebKit")
+    def test_macos_navigation_delegate(self):
+        import Foundation
+        import WebKit
+        from embedded_macos import LoginView, SchoolNavigationDelegate
+
+        opened = []
+        policy = NavigationPolicy()
+        policy.configure("info", webvpn=True)
+        owner = LoginView(None, policy, open_external=opened.append)
+        delegate = SchoolNavigationDelegate.alloc().init()
+        delegate.owner = owner
+
+        def navigate(url, *, popup=False, link=True, method="GET"):
+            request = Foundation.NSMutableURLRequest.requestWithURL_(Foundation.NSURL.URLWithString_(url))
+            request.setHTTPMethod_(method)
+            frame = None if popup else SimpleNamespace(isMainFrame=lambda: True)
+            action = SimpleNamespace(request=lambda: request, targetFrame=lambda: frame,
+                                     shouldPerformDownload=lambda: False,
+                                     navigationType=lambda: (WebKit.WKNavigationTypeLinkActivated if link
+                                                             else WebKit.WKNavigationTypeOther))
+            decisions = []
+            delegate.webView_decidePolicyForNavigationAction_decisionHandler_(None, action, decisions.append)
+            self.assertEqual(len(decisions), 1)
+            return decisions[0]
+
+        cancel = WebKit.WKNavigationActionPolicyCancel
+        allow = WebKit.WKNavigationActionPolicyAllow
+        reset = AUTH[0] + "/f/recovery/password/reset"
+        guide = AUTH[0] + "/res/pdf/SMRZ_guide_cn.pdf"
+        popup = AUTH[0] + "/res/pdf/webauthn-guide-cn.pdf"
+        help_page = "https://its.tsinghua.edu.cn/help"
+        self.assertEqual(navigate(reset), allow)
+        self.assertEqual(navigate(popup, popup=True), cancel)
+        self.assertEqual(opened, [])
+        owner.presented_origin = AUTH[0]
+        for url in (reset, guide, help_page, "mailto:its@tsinghua.edu.cn", "tel:01062784859"):
+            self.assertEqual(navigate(url), cancel)
+        self.assertEqual(navigate(popup, popup=True), cancel)
+        self.assertEqual(navigate(popup, popup=True, method="POST"), cancel)
+        self.assertEqual(navigate(reset, method="POST"), allow)
+        self.assertEqual(navigate(AUTH[0] + "/do/off/ui/auth/login/check", link=False, method="POST"), allow)
+        self.assertEqual(navigate(WEBVPN + "/"), allow)
+        self.assertEqual(navigate(OAUTH + "/thu-oauth/auth", link=False), allow)
+        self.assertEqual(opened, [reset, guide, help_page, popup])
+        self.assertIsNone(owner.error)
+        self.assertEqual(owner.presented_origin, AUTH[0])
+        # 302 重定向命中外链取消后，WebKit 会回调 WebKitErrorDomain 102，不得误报中断登录。
+        self.assertEqual(navigate(AUTH[0] + "/do/off/ui/auth/login/redirect", link=False), allow)
+        self.assertEqual(navigate(reset, link=False), cancel)
+        interrupted = Foundation.NSError.errorWithDomain_code_userInfo_("WebKitErrorDomain", 102, None)
+        delegate.webView_didFailProvisionalNavigation_withError_(None, None, interrupted)
+        self.assertIsNone(owner.error)
+        self.assertFalse(owner.external_cancelled)
+        self.assertEqual(opened, [reset, guide, help_page, popup, reset])
+        # 正常导航遇到非外链取消的 102 或网络错误，仍必须记录错误。
+        delegate.webView_didFailProvisionalNavigation_withError_(None, None, interrupted)
+        self.assertIsInstance(owner.error, ServiceError)
+        owner.error = None
+        self.assertEqual(navigate(help_page, link=False), cancel)
+        self.assertIsInstance(owner.error, LoginRequired)
+        self.assertEqual(len(opened), 5)
+
+    def test_windows_navigation_events(self):
+        from embedded_windows import LoginView
+
+        opened = []
+        view = LoginView(SimpleNamespace(native=None), allowed, open_external=opened.append)
+        view.ready = view.finished = view.presented = True
+        view.presented_origin = AUTH[0]
+        view.navigation = 7
+        reset = AUTH[0] + "/f/recovery/password/reset"
+        guide = AUTH[0] + "/res/pdf/webauthn-guide-cn.pdf"
+        help_page = "https://its.tsinghua.edu.cn/help"
+        for url in (reset, help_page, "mailto:its@tsinghua.edu.cn", "tel:01062784859"):
+            args = SimpleNamespace(Uri=url, NavigationId=8, IsUserInitiated=True, IsRedirected=False,
+                                   Cancel=False, IsSuccess=False)
+            view._starting(None, args)
+            self.assertTrue(args.Cancel, url)
+            view._completed(None, args)
+        for initiated in (True, False):
+            popup = SimpleNamespace(Uri=guide, IsUserInitiated=initiated, Handled=False)
+            view._new_window(None, popup)
+            self.assertTrue(popup.Handled)
+        self.assertEqual(opened, [reset, help_page, guide])
+        self.assertTrue(view.presented and view.ready and view.finished)
+        self.assertEqual(view.navigation, 7)
+        self.assertIsNone(view.error)
+        # 同域 302 重定向进入辅助链接并取消时，恢复就绪状态并忽略 OperationCanceled 完成事件。
+        redirect_start = SimpleNamespace(Uri=AUTH[0] + "/f/login", NavigationId=8, IsUserInitiated=True,
+                                         IsRedirected=False, Cancel=False)
+        view._starting(None, redirect_start)
+        self.assertFalse(redirect_start.Cancel)
+        self.assertEqual(view.navigation, 8)
+        self.assertFalse(view.ready or view.finished)
+        redirect_hit = SimpleNamespace(Uri=reset, NavigationId=8, IsUserInitiated=True, IsRedirected=True,
+                                       Cancel=False, IsSuccess=False, WebErrorStatus="OperationCanceled")
+        view._starting(None, redirect_hit)
+        self.assertTrue(redirect_hit.Cancel)
+        view._completed(None, redirect_hit)
+        self.assertTrue(view.presented and view.ready and view.finished)
+        self.assertIsNone(view.navigation)
+        self.assertIsNone(view.error)
+        self.assertEqual(opened, [reset, help_page, guide, reset])
+        # 未授权自动重定向或非用户发起跳转仍必须中断登录。
+        for initiated, redirected in ((True, True), (False, False)):
+            view.presented = view.ready = view.finished = True
+            view.presented_origin = AUTH[0]
+            view.error = None
+            view.form = SimpleNamespace(webview=SimpleNamespace(Focus=lambda: None))
+            view.view = SimpleNamespace(Visible=True, TabStop=True, Enabled=True)
+            args = SimpleNamespace(Uri=help_page, NavigationId=10, IsUserInitiated=initiated,
+                                   IsRedirected=redirected, Cancel=False)
+            view._starting(None, args)
+            self.assertTrue(args.Cancel)
+            self.assertIsInstance(view.error, LoginRequired)
+        view.presented = False
+        view._new_window(None, SimpleNamespace(Uri=guide, IsUserInitiated=True, Handled=False))
+        self.assertEqual(opened, [reset, help_page, guide, reset])
+
+    def test_playwright_route_auth_links(self):
+        from playwright.async_api import Error as PlaywrightError
+
+        async def run():
+            routes = []
+            unrouted = []
+            listeners = {}
+
+            class FakeContext:
+                async def route(self, pattern, handler):
+                    routes.append((pattern, handler))
+
+                async def unroute(self, pattern, handler):
+                    unrouted.append((pattern, handler))
+
+            main_frame = SimpleNamespace(page=None)
+
+            class FakePage:
+                def __init__(self):
+                    self.url = AUTH[0] + "/do/off/ui/auth/login/form/abc/0"
+                    self.main_frame = main_frame
+                    self.context = FakeContext()
+
+                def on(self, event, handler):
+                    listeners[event] = handler
+
+                def remove_listener(self, event, handler):
+                    if listeners.get(event) is handler:
+                        del listeners[event]
+
+            page = FakePage()
+            main_frame.page = page
+            opened = []
+
+            class FakeRoute:
+                def __init__(self, url, *, method="GET", nav=True, frame=main_frame, redirected=None):
+                    self.aborted = False
+                    self.abort_reason = None
+                    self.continued = False
+                    self.request = self
+                    self.url = url
+                    self.method = method
+                    self._nav = nav
+                    self._frame = frame
+                    self.redirected_from = redirected
+
+                def is_navigation_request(self):
+                    return self._nav
+
+                @property
+                def frame(self):
+                    if self._frame is PlaywrightError:
+                        raise PlaywrightError("Frame not created")
+                    return self._frame
+
+                async def abort(self, reason=None):
+                    self.aborted = True
+                    self.abort_reason = reason
+
+                async def continue_(self):
+                    self.continued = True
+
+            async with _route_auth_links(page, open_external=opened.append):
+                self.assertEqual(len(routes), 1)
+                handler = routes[0][1]
+                popup_handler = listeners["popup"]
+                # 同窗口找回密码与非 AUTH 清华域链接转交系统浏览器。
+                r_reset = FakeRoute(AUTH[0] + "/f/recovery/password/reset")
+                r_help = FakeRoute("https://its.tsinghua.edu.cn/help")
+                # 正常登录提交与跳往校内目标站点继续留在应用内。
+                r_login = FakeRoute(AUTH[0] + "/do/off/ui/auth/login/check", method="POST")
+                r_info = FakeRoute(INFO)
+                r_redirect = FakeRoute("https://its.tsinghua.edu.cn/help", redirected=object())
+                # target="_blank" 弹窗在建帧前即拦截：清华 HTTPS 转交外链，明文 HTTP 与伪造本机 userinfo 仅阻断，真实本机回环放行。
+                r_popup_ok = FakeRoute(AUTH[0] + "/res/pdf/webauthn-guide-cn.pdf", frame=PlaywrightError)
+                r_popup_http = FakeRoute("http://evil.example/x", frame=PlaywrightError)
+                r_popup_spoof = FakeRoute("http://127.0.0.1:80@evil.example/p", frame=PlaywrightError)
+                r_popup_local = FakeRoute("http://127.0.0.1:8000/report", frame=PlaywrightError)
+                for route in (r_reset, r_help, r_login, r_info, r_redirect,
+                              r_popup_ok, r_popup_http, r_popup_spoof, r_popup_local):
+                    await handler(route)
+                self.assertEqual((r_reset.abort_reason, r_help.abort_reason), ("aborted", "aborted"))
+                self.assertEqual((r_popup_ok.abort_reason, r_popup_http.abort_reason, r_popup_spoof.abort_reason),
+                                 ("blockedbyclient", "blockedbyclient", "blockedbyclient"))
+                self.assertTrue(r_login.continued and r_info.continued and r_redirect.continued
+                                and r_popup_local.continued)
+                self.assertEqual(opened, [
+                    AUTH[0] + "/f/recovery/password/reset",
+                    "https://its.tsinghua.edu.cn/help",
+                    AUTH[0] + "/res/pdf/webauthn-guide-cn.pdf",
+                ])
+                # 弹窗关闭即使遭遇已关闭异常也不得向外抛出。
+                closed = []
+
+                class FakePopup:
+                    def __init__(self, fail=False):
+                        self.fail = fail
+
+                    def is_closed(self):
+                        return False
+
+                    async def close(self):
+                        if self.fail:
+                            raise PlaywrightError("already closed")
+                        closed.append(True)
+
+                await popup_handler(FakePopup())
+                await popup_handler(FakePopup(fail=True))
+                self.assertEqual(closed, [True])
+            self.assertEqual(len(unrouted), 1)
+            self.assertNotIn("popup", listeners)
+
+        asyncio.run(run())
 
 
 class CampusApiTests(unittest.TestCase):
@@ -248,6 +511,45 @@ class CampusApiTests(unittest.TestCase):
         self.assertEqual(result["report"]["monthly"], {"2025-01": 30})
         self.assertIn("2025-01-05T12", result["report"]["groups"][0]["time_slots"])
         self.assertEqual(result["monthly_trends"]["2025-01"]["total"], 0.3)
+        self.assertEqual(result["dorm"]["total"], 150)
+        self.assertEqual(result["dorm"]["count"], 1)
+        self.assertEqual(result["dorm"]["groups"][0]["name"], "洗澡淋浴")
+
+    def test_dorm_spending_classifies_shower_water_laundry_and_guards_dining_names(self):
+        rows = [
+            {"txdate": "2025-03-01 22:15:00", "mername": "紫荆公寓1号楼_淋浴", "txamt": 180, "txname": "持卡人消费"},
+            {"txdate": "2025-03-02 08:30:00", "mername": "国铁科林BOT", "txamt": 20, "txname": "持卡人消费"},
+            {"txdate": "2025-03-02 19:10:00", "mername": "国铁科林bot_紫荆2号楼", "txamt": 15, "txname": "持卡人消费"},
+            {"txdate": "2025-03-03 10:00:00", "mername": "南区10号楼_开水", "txamt": 10, "txname": "持卡人消费"},
+            {"txdate": "2025-03-04 20:00:00", "mername": "紫荆公寓1号楼_洗衣机", "txamt": 300, "txname": "持卡人消费"},
+            {"txdate": "2025-03-05 21:00:00", "mername": "紫荆公寓1号楼_热水表", "txamt": 500, "txname": "持卡人消费"},
+            # 以下均为餐饮/非宿舍设施，禁止误归入宿舍消费。
+            {"txdate": "2025-03-06 12:00:00", "mername": "桃李园_冷饮组", "txamt": 200, "txname": "持卡人消费"},
+            {"txdate": "2025-03-06 12:05:00", "mername": "紫荆园_三层大伙", "txamt": 800, "txname": "持卡人消费"},
+            {"txdate": "2025-03-06 18:00:00", "mername": "桃李园_开水白菜", "txamt": 1200, "txname": "持卡人消费"},
+            {"txdate": "2025-03-06 19:00:00", "mername": "紫荆公寓便利店_饮料", "txamt": 400, "txname": "持卡人消费"},
+            {"txdate": "2025-03-07 09:00:00", "mername": "国铁科林BOT", "txamt": 500, "txname": "圈存充值"},
+        ]
+        report = dining_report(rows, "2025-01-01", "2025-12-31")
+        dorm = report["dorm"]
+        self.assertEqual(dorm, dorm_report(rows, "2025-01-01", "2025-12-31"))
+        # 餐饮共 4 笔（200 + 800 + 1200 + 400 = 2600 分），不含宿舍流水。
+        self.assertEqual(report["count"], 4)
+        self.assertEqual(report["total"], 2600)
+        # 宿舍共 6 笔（180 + 20 + 15 + 10 + 300 + 500 = 1025 分），按金额降序分 4 类。
+        self.assertEqual(dorm["count"], 6)
+        self.assertEqual(dorm["total"], 1025)
+        by_cat = {g["name"]: g for g in dorm["groups"]}
+        self.assertEqual(set(by_cat), {"洗澡淋浴", "接水饮水", "洗衣烘干", "宿舍其他"})
+        self.assertEqual(by_cat["接水饮水"]["amount"], 45)
+        self.assertEqual(by_cat["接水饮水"]["count"], 3)
+        self.assertEqual({s["name"] for s in by_cat["接水饮水"]["stalls"]},
+                         {"国铁科林BOT", "国铁科林bot · 紫荆2号楼", "南区10号楼 · 开水"})
+        self.assertEqual(by_cat["洗澡淋浴"]["amount"], 180)
+        self.assertIn("2025-03-01T22", by_cat["洗澡淋浴"]["time_slots"])
+        self.assertEqual(by_cat["洗衣烘干"]["amount"], 300)
+        self.assertEqual(by_cat["宿舍其他"]["amount"], 500)
+        self.assertEqual(dorm["monthly"], {"2025-03": 1025})
 
 
 class DesktopTests(unittest.IsolatedAsyncioTestCase):
@@ -295,6 +597,50 @@ class DesktopTests(unittest.IsolatedAsyncioTestCase):
         response = await self.http.post("/api/analyze", headers={"Origin": self.home.rstrip("/")})
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["success"])
+
+    async def test_card_ledger_entry_and_empty_report(self):
+        query = BeautifulSoup((await self.http.get("/?module=dining")).text, "html.parser")
+        self.assertEqual(query.title.string, "我的校园卡账本 · THU-Days")
+        self.assertEqual(query.h1.string, "我的校园卡账本")
+        self.assertIn("食堂消费和宿舍消费", query.select_one(".scene-title p").text)
+        self.assertEqual(query.select_one("#resume")["href"], "/report")
+        report = BeautifulSoup((await self.http.get("/report")).text, "html.parser")
+        self.assertEqual(report.title.string, "校园卡消费账本 · THU-Days")
+        self.assertEqual(report.select_one("#ledgerEmpty")["role"], "status")
+        self.assertTrue(report.select_one("#metrics").has_attr("hidden"))
+        self.assertEqual(report.select_one(".back")["href"], "/?module=dining")
+
+    async def test_report_example_includes_dining_and_dorm_ledgers(self):
+        response = await self.http.get("/report/example")
+        self.assertEqual(response.status_code, 200)
+        soup = BeautifulSoup(response.text, "html.parser")
+        self.assertIsNotNone(soup.select_one('[data-ledger="dorm"]'))
+        payload = json.loads(soup.select_one("#exampleData").string)
+        self.assertGreater(payload["count"], 0)
+        dorm = payload["dorm"]
+        self.assertGreater(dorm["count"], 0)
+        by_cat = {g["name"]: g for g in dorm["groups"]}
+        self.assertEqual(set(by_cat), {"洗澡淋浴", "接水饮水", "洗衣烘干"})
+        self.assertIn("国铁科林BOT", {s["name"] for s in by_cat["接水饮水"]["stalls"]})
+
+    async def test_update_check_mode_suppresses_auto_changelog_modal(self):
+        class FakeUpdater:
+            def __init__(self):
+                self.actions = []
+
+            def request(self, action):
+                self.actions.append(action)
+                return {"current": "1.0.3", "enabled": True, "state": "current",
+                        "error": None, "available": None, "available_notes": "",
+                        "show_notes": action != "dismiss_notes"}
+
+        tab = DesktopTab(None, self.home, native=self.server, check=True)
+        tab.updates = FakeUpdater()
+        status = await tab.update(self.home, "status")
+        self.assertFalse(status["show_notes"])
+        dismissed = await tab.update(self.home, "dismiss_notes")
+        self.assertFalse(dismissed["show_notes"])
+        self.assertEqual(tab.updates.actions, ["status", "dismiss_notes"])
 
     async def test_source_has_no_installer(self):
         for action in ("status", "install"):

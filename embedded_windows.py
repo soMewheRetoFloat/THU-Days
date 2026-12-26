@@ -3,15 +3,17 @@ import concurrent.futures
 import json
 import sys
 import threading
+import webbrowser
 from uuid import uuid4
 
-from webview.platforms.edgechromium import Action, WebView2
-from Microsoft.Web.WebView2.Core import CoreWebView2WebResourceContext, CoreWebView2WebResourceRequestSourceKinds
-from System import DateTimeOffset, Exception as DotNetError, InvalidOperationException
+if sys.platform == "win32":
+    from webview.platforms.edgechromium import Action, WebView2
+    from Microsoft.Web.WebView2.Core import CoreWebView2WebResourceContext, CoreWebView2WebResourceRequestSourceKinds
+    from System import DateTimeOffset, Exception as DotNetError, InvalidOperationException
 
 from campus_http import SEATS, LoginRequired, ServiceError, diagnostic_url, origin
 from library_seats import BOOKINGS
-from school_auth import AUTH, seat_callback
+from school_auth import AUTH, external_auth_url, seat_callback
 
 
 def _cookies(items):
@@ -31,10 +33,11 @@ def _cookies(items):
 
 
 class LoginView:
-    def __init__(self, window, allowed, *, persistent=False, forgetting=False):
+    def __init__(self, window, allowed, *, persistent=False, forgetting=False, open_external=webbrowser.open_new_tab):
         self.window = window
         self.form = window.native
         self.allowed = allowed
+        self.open_external = open_external
         self.view = None
         self.persistent = persistent
         self.profile_name = "thudaysdev" if persistent else "thudays" + uuid4().hex
@@ -140,7 +143,7 @@ class LoginView:
         settings.IsPasswordAutosaveEnabled = False
         settings.IsGeneralAutofillEnabled = False
         self.view.AllowExternalDrop = False
-        core.NewWindowRequested += self._block_popup
+        core.NewWindowRequested += self._new_window
         core.DownloadStarting += self._cancel
         core.LaunchingExternalUriScheme += self._cancel
         core.WebResourceRequested += self._block_http
@@ -158,9 +161,12 @@ class LoginView:
             await self.close()
             raise
 
-    @staticmethod
-    def _block_popup(_, args):
+    def _new_window(self, _, args):
         args.Handled = True
+        if self.presented and args.IsUserInitiated:
+            target = external_auth_url(str(args.Uri), new_window=True)
+            if target:
+                self.open_external(target)
 
     @staticmethod
     def _cancel(_, args):
@@ -192,8 +198,22 @@ class LoginView:
             self.error = ServiceError("应用窗口已关闭，无法继续认证。")
 
     def _starting(self, _, args):
-        # 在新页面开始显示之前隐藏认证控件，包括校方自动发起的重定向。
         url = str(args.Uri)
+        if self.presented:
+            contact = url.lower().startswith(("mailto:", "tel:"))
+            user_link = bool(args.IsUserInitiated and not args.IsRedirected and not self.allowed(url))
+            external = None if contact else external_auth_url(url, user_link=user_link)
+            if contact or external:
+                args.Cancel = True
+                if args.NavigationId == self.navigation:
+                    # 重定向阶段取消时，原登录页文档尚未卸载，恢复既有就绪状态并忽略此次取消的完成事件。
+                    self.navigation = None
+                    self.ready = True
+                    self.finished = True
+                if external:
+                    self.open_external(external)
+                return
+        # 在新页面开始显示之前隐藏认证控件，包括校方自动发起的重定向。
         self._hide_if_changed(url)
         self.ready = False
         self.finished = False

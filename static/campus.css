@@ -67,7 +67,7 @@
   color: white;
   font-weight: 600;
 }
-.cover .action { margin-top: 14px }
+.cover-actions { margin-top: 14px }
 .secondary { background: #efe9f0; color: #573963 }
 .journal a.action:hover, .journal button:hover { filter: brightness(.95) }
 .chapters { grid-template-columns: repeat(5,1fr); gap: 13px }
@@ -91,7 +91,22 @@
 .chapters a:nth-child(5) { border-top-color: #c49a51 }
 .chapters a:hover { background: #fff9ed; border-bottom-color: #cba773 }
 .chapters strong { font: 700 clamp(22px,2vw,29px)/1.24 var(--serif); margin: 6px 0 16px }
-.chapters span, .journal footer, .journal .formats { color: var(--sub); font-size: 13px; margin-top: auto }
+.chapter-footer, .journal footer, .journal .formats { color: var(--sub); font-size: 13px; margin-top: auto }
+.chapter-footer { display: flex; align-items: end; gap: 4px }
+.chapter-summary { flex: 1; min-width: 0; container-type: inline-size }
+.chapter-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  justify-content: space-between;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.chapter-line + .chapter-line { margin-top: 3px; color: #36596d }
+@container (max-width: 125px) {
+  .chapter-line { font-size: 12px; column-gap: 3px }
+}
+.chapters strong[data-count] { white-space: nowrap; font-variant-numeric: tabular-nums }
 .journal footer { flex-wrap: wrap; margin: 30px 0; gap: 8px }
 .journal-columns { grid-template-columns: minmax(315px, 2fr) 3fr; align-items: start }
 .page-title { padding: 38px 0 15px }

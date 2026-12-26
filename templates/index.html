@@ -4,7 +4,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>{{ "图书馆预约统计" if library else "食堂消费统计" }} · {{ project_name }}</title>
+    <title>{{ "图书馆预约统计" if library else "我的校园卡账本" }} · {{ project_name }}</title>
     <link rel="icon" href="/static/THU-Days.ico" />
     <link rel="stylesheet" href="/static/site.css" />
     <link rel="stylesheet" href="/static/campus.css" />
@@ -14,8 +14,8 @@
     <main class="entrance">
       <section class="scene">
         <div class="scene-title">
-          <h1>{{ "我的图书馆手记" if library else "我的食堂账本" }}</h1>
-          <p>{{ "翻开预约年历，看看常坐的位置和留给阅读的时间。" if library else "从一笔笔校园卡消费，看见自己常去的食堂。" }}</p>
+          <h1>{{ "我的图书馆手记" if library else "我的校园卡账本" }}</h1>
+          <p>{{ "翻开预约年历，看看常坐的位置和留给阅读的时间。" if library else "分别查看食堂消费和宿舍消费，了解用餐、洗澡、接水和洗衣的花费。" }}</p>
         </div>
         <img
           class="lunch-art"

@@ -8,28 +8,73 @@ function element(tag, className, text) {
   return node;
 }
 
+const LEDGERS = {
+  dining: {
+    title: "食堂消费账单",
+    eyebrow: "清华食堂",
+    grouped: "食堂与档口",
+    halls: "食堂总览",
+    stalls: "全部档口",
+    singleGroup: "单个食堂",
+    allBack: "← 返回所有食堂",
+    allScope: "所有食堂",
+    groupedTicket: "食堂分组明细票",
+    hallsTicket: "食堂汇总票",
+    stallsTicket: "档口排行票",
+    groupSuffix: "档口明细票",
+    groupedLabel: "食堂小计 / 档口",
+    stallLabel: "档口",
+    hallLabel: "食堂",
+    countMetric: "食堂数",
+    emptyText: "所选日期内符合条件的食堂消费共 0 笔。",
+    hintTree: "外框是食堂，框内是档口。点击可查看该食堂的明细。",
+    hintGroup: "点击食堂可查看园内各档口。",
+    drillTip: " · 展开档口",
+  },
+  dorm: {
+    title: "宿舍消费账单",
+    eyebrow: "清华宿舍",
+    grouped: "分类与商户",
+    halls: "分类总览",
+    stalls: "全部商户",
+    singleGroup: "单个分类",
+    allBack: "← 返回所有分类",
+    allScope: "全部宿舍消费",
+    groupedTicket: "宿舍分类明细票",
+    hallsTicket: "宿舍分类汇总票",
+    stallsTicket: "宿舍商户排行票",
+    groupSuffix: "明细票",
+    groupedLabel: "分类小计 / 商户",
+    stallLabel: "商户",
+    hallLabel: "分类",
+    countMetric: "类别数",
+    emptyText: "所选日期内符合条件的宿舍消费共 0 笔。",
+    emptyHint: "洗澡淋浴、接水饮水、洗衣烘干等消费会自动归入此处。",
+    hintTree: "外框是宿舍消费类别，框内是具体设备或商户。点击可查看该分类明细。",
+    hintGroup: "点击分类可查看该类别下的各商户明细。",
+    drillTip: " · 展开商户",
+  },
+};
+
 const sample = JSON.parse($("#exampleData").textContent);
 const report = sample || reportSession.readPage("dining");
-if (report) {
+function queryLink(text) {
+  const link = element("a", "emptyLink", text);
+  link.href = "/?module=dining";
+  return link;
+}
+if (Array.isArray(report?.groups)) {
   const label = sample ? "真实流水预览　/　" :
     reportSession.isCustom("dining", report) ? "自选时段 · 不计入总览　" : "";
   $("#period").textContent = label + report.start + " — " + report.end;
-}
-if (report && Array.isArray(report.groups) && report.count > 0) {
-  showReport(report);
+  showReport(report, Array.isArray(report.dorm?.groups) ? report.dorm : null);
 } else {
-  const message = report
-    ? "查询完成，所选日期内符合条件的餐饮消费共 0 笔。"
-    : "请先查询校园卡账单，或打开真实数据预览。";
   const empty = $("#empty");
   empty.hidden = false;
-  empty.append(element("p", "", message));
-  const link = element("a", "emptyLink", "返回查询 →");
-  link.href = "/?module=dining";
-  empty.append(link);
+  empty.append(element("p", "", "请先查询校园卡账单，或打开真实数据预览。"), queryLink("返回查询 →"));
 }
 
-function showReport(report) {
+function showReport(diningData, dormData) {
   const palette = [
     "#87bda2",
     "#bace89",
@@ -48,34 +93,27 @@ function showReport(report) {
     "#806835",
     "#705644",
   ];
-  const halls = report.groups.map((h, i) => ({ ...h, index: i }));
-  const stalls = halls
-    .flatMap((h) =>
-      h.stalls.map((s, order) => ({
-        ...s,
-        hall: h.name,
-        index: h.index,
-        order,
-      })),
-    )
-    .sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name, "zh"));
-  let chart = "tree";
+  const datasets = { dining: diningData, dorm: dormData };
   const scope = $("#scope");
   const graph = $("#graph");
   const hint = $("#hint");
-  $("#content").hidden = false;
-  for (const [name, value] of [
-    ["总支出", money(report.total)],
-    ["消费笔数", report.count],
-    ["食堂数", halls.length],
-  ]) {
-    const metric = element("span", "", name);
-    metric.append(element("strong", "", value));
-    $("#metrics").append(metric);
+  const ledgerSwitch = $("#ledgerSwitch");
+  const ledgerButtons = [...document.querySelectorAll("[data-ledger]")];
+  ledgerSwitch.hidden = false;
+  for (const btn of ledgerButtons) {
+    const data = datasets[btn.dataset.ledger];
+    if (data) btn.append(element("span", "ledger-count", " · " + data.count + " 笔"));
+    btn.setAttribute("aria-label", btn.textContent);
   }
-  for (const h of halls)
-    $("#hallChoices").append(new Option(h.name, String(h.index)));
-  const updateTimeScope = createTimeChart(report);
+
+  const preferDorm = new URLSearchParams(location.search).get("tab") === "dorm"
+    || (diningData.count === 0 && (!dormData || dormData.count > 0));
+  let activeKind, current, cfg;
+  let halls = [];
+  let stalls = [];
+  let chart = "tree";
+  let overview = "grouped";
+  const updateTimeScope = createTimeChart(diningData);
 
   function selection() {
     const hall = halls.find((h) => String(h.index) === scope.value);
@@ -88,11 +126,10 @@ function showReport(report) {
       };
     return {
       items: scope.value === "stalls" ? stalls : halls,
-      total: report.total,
-      count: report.count,
+      total: current.total,
+      count: current.count,
     };
   }
-  let overview = "grouped";
   function focusHall(index) {
     scope.value = String(index);
     refresh();
@@ -148,18 +185,18 @@ function showReport(report) {
   function drawReceipt({ items, count, total, hall }) {
     const grouped = scope.value === "grouped";
     $("#ticketTitle").textContent = hall
-      ? hall.name + "档口明细票"
+      ? hall.name + cfg.groupSuffix
       : {
-          grouped: "食堂分组明细票",
-          halls: "食堂汇总票",
-          stalls: "档口排行票",
+          grouped: cfg.groupedTicket,
+          halls: cfg.hallsTicket,
+          stalls: cfg.stallsTicket,
         }[scope.value];
-    $("#ticketDate").textContent = report.start + " — " + report.end;
+    $("#ticketDate").textContent = current.start + " — " + current.end;
     $("#ticketLabel").textContent = grouped
-      ? "食堂小计 / 档口"
+      ? cfg.groupedLabel
       : hall || scope.value === "stalls"
-        ? "档口"
-        : "食堂";
+        ? cfg.stallLabel
+        : cfg.hallLabel;
     $("#ticketTotal").textContent = money(total);
     $("#ticketCount").textContent = count;
     const rows = items.map((d, i) => {
@@ -175,7 +212,7 @@ function showReport(report) {
   }
   function attachInfo(node, item, total, drill) {
     const text = description(item, total);
-    node.title = drill ? text + " · 展开档口" : text;
+    node.title = drill ? text + cfg.drillTip : text;
     node.setAttribute("aria-label", node.title);
     node.onpointerenter = node.onfocus = () => {
       hint.textContent = text;
@@ -236,8 +273,6 @@ function showReport(report) {
       graph.append(button);
       return button;
     }
-    // Fit the native font metrics after all labels are mounted, including the
-    // reserved header strip above each group's tiles.
     const candidates = [];
     function label(node, name, detail, availableWidth, availableHeight) {
       if (availableWidth <= 0 || availableHeight <= 0) return;
@@ -332,6 +367,7 @@ function showReport(report) {
     });
   }
   function renderGraph(animate = false) {
+    if ($("#content").hidden || graph.clientWidth <= 0 || graph.clientHeight <= 0) return;
     const state = selection();
     graph.replaceChildren();
     if (chart === "tree") drawTree(state, animate);
@@ -340,9 +376,9 @@ function showReport(report) {
       chart === "tree" ? "面积按消费金额" : "柱高按消费金额";
     hint.textContent =
       scope.value === "grouped" && chart === "tree"
-        ? "外框是食堂，框内是档口。点击可查看该食堂的明细。"
+        ? cfg.hintTree
         : scope.value === "grouped" || scope.value === "halls"
-          ? "点击食堂可查看园内各档口。"
+          ? cfg.hintGroup
           : "点选图中项目可查看金额、笔数和占比。";
   }
   function refresh() {
@@ -350,9 +386,76 @@ function showReport(report) {
     if (!state.hall) overview = scope.value;
     $("#allHalls").hidden = !state.hall;
     drawReceipt(state);
-    updateTimeScope(state.hall);
+    updateTimeScope(state.hall, current, cfg.allScope);
     renderGraph(true);
   }
+  function renderMetrics() {
+    const items = [["总支出", money(current.total)], ["消费笔数", current.count]];
+    if (activeKind === "dorm")
+      items.push(["次均花费", current.count ? money(Math.round(current.total / current.count)) : "—"]);
+    items.push([cfg.countMetric, current.groups.length]);
+    const nodes = items.map(([name, value]) => {
+      const metric = element("span", "", name);
+      metric.append(element("strong", "", value));
+      return metric;
+    });
+    $("#metrics").replaceChildren(...nodes);
+  }
+  function switchLedger(kind) {
+    activeKind = kind;
+    current = datasets[kind];
+    cfg = LEDGERS[kind];
+    for (const btn of ledgerButtons)
+      btn.setAttribute("aria-pressed", String(btn.dataset.ledger === kind));
+    $("#ledgerTitle").textContent = cfg.title;
+    document.title = cfg.title + " · THU-Days";
+    const metrics = $("#metrics");
+    metrics.dataset.kind = kind;
+    metrics.hidden = !current;
+    const emptyBox = $("#ledgerEmpty");
+    emptyBox.hidden = Boolean(current?.count);
+    $("#content").hidden = !current?.count;
+    if (!current) {
+      metrics.replaceChildren();
+      emptyBox.replaceChildren(
+        element("p", "", "这份报告尚未区分宿舍消费，请重新查询校园卡账单。"),
+        queryLink("重新查询 →"),
+      );
+      return;
+    }
+    renderMetrics();
+    if (current.count === 0) {
+      emptyBox.replaceChildren(element("p", "", cfg.emptyText));
+      if (cfg.emptyHint) emptyBox.append(element("p", "", cfg.emptyHint));
+      return;
+    }
+    halls = current.groups.map((h, i) => ({ ...h, index: i }));
+    stalls = halls
+      .flatMap((h) =>
+        h.stalls.map((s, order) => ({
+          ...s,
+          hall: h.name,
+          index: h.index,
+          order,
+        })),
+      )
+      .sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name, "zh"));
+    $("#ticketEyebrow").textContent = cfg.eyebrow;
+    $("#scopeGrouped").textContent = cfg.grouped;
+    $("#scopeHalls").textContent = cfg.halls;
+    $("#scopeStalls").textContent = cfg.stalls;
+    $("#hallChoices").label = cfg.singleGroup;
+    $("#hallChoices").replaceChildren(...halls.map((h) => new Option(h.name, String(h.index))));
+    $("#allHalls").textContent = cfg.allBack;
+    scope.value = "grouped";
+    overview = "grouped";
+    refresh();
+  }
+  for (const button of ledgerButtons)
+    button.onclick = () => {
+      if (activeKind === button.dataset.ledger) return;
+      switchLedger(button.dataset.ledger);
+    };
   for (const button of document.querySelectorAll("[data-chart]"))
     button.onclick = () => {
       if (chart === button.dataset.chart) return;
@@ -367,7 +470,7 @@ function showReport(report) {
     scope.focus();
   };
   scope.onchange = refresh;
-  refresh();
+  switchLedger(preferDorm ? "dorm" : "dining");
   let lastSize = graph.clientWidth + "," + graph.clientHeight;
   new ResizeObserver(() => {
     const size = graph.clientWidth + "," + graph.clientHeight;

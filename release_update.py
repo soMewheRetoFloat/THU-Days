@@ -38,6 +38,33 @@ def version_numbers(value):
 
 VERSION = Path(__file__).with_name("VERSION").read_text(encoding="ascii").strip()
 version_numbers(VERSION)
+CHANGELOG = Path(__file__).with_name("static") / "changelog.json"
+DOWNLOAD_GUIDE = "macOS（Apple 芯片）下载 .dmg，Windows x64 下载 .exe，Linux x86_64 下载 .AppImage 并允许作为程序运行。安装说明见仓库首页。"
+
+
+def changelog_entries():
+    return json.loads(CHANGELOG.read_text(encoding="utf-8"))
+
+
+def changelog_for(version):
+    for entry in changelog_entries():
+        if entry.get("version") == version:
+            return entry
+    return None
+
+
+def format_release_notes(version):
+    version_numbers(version)
+    entry = changelog_for(version)
+    if not entry or not entry.get("items"):
+        raise UpdateError(f"static/changelog.json 缺少版本 {version} 的更新日志。")
+    lines = [f"## v{version} · {entry['title']}", ""]
+    if entry.get("summary"):
+        lines.extend([entry["summary"], ""])
+    for item in entry["items"]:
+        lines.append(f"- **{item['kind']}**：{item['text']}")
+    lines.extend(["", "---", "", DOWNLOAD_GUIDE])
+    return "\n".join(lines) + "\n"
 
 
 @dataclass(frozen=True)
@@ -46,6 +73,7 @@ class Release:
     size: int
     digest: str
     name: str = ASSETS[sys.platform]
+    notes: str = ""
 
     @property
     def url(self):
@@ -69,7 +97,9 @@ class Release:
         if (type(size) is not int or not 0 < size <= LIMIT or not isinstance(digest, str)
                 or not re.fullmatch("sha256:[0-9a-f]{64}", digest)):
             raise UpdateError("安装包大小或校验值无效。")
-        release = cls(version, size, digest[7:], name)
+        body = data.get("body")
+        notes = body.strip()[:8000] if isinstance(body, str) else ""
+        release = cls(version, size, digest[7:], name, notes)
         if asset["browser_download_url"] != release.url:
             raise UpdateError("下载地址与发布仓库不符。")
         return release
@@ -264,12 +294,30 @@ class UpdateManager:
 
     def __init__(self):
         self.target, self.disabled = locations()
+        self.seen_file = self.disabled.with_name("seen-version")
+        self.seen_version = self._read_seen_version()
+        self.show_notes = self._has_unseen_notes()
         self.identity = file_id(self.target)
         self.enabled = not self.disabled.exists()
         self.state = "idle"
         self.error = None
         self.task = self.release = self.folder = None
         self.preparing = False
+
+    def _read_seen_version(self):
+        try:
+            return self.seen_file.read_text(encoding="ascii").strip() or None
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    def _has_unseen_notes(self):
+        if self.seen_version == VERSION:
+            return False
+        try:
+            return bool(changelog_for(VERSION))
+        except (OSError, UnicodeDecodeError, ValueError, TypeError, AttributeError):
+            logger.warning("无法读取版本 %s 的更新日志", VERSION, exc_info=True)
+            return False
 
     def start(self):
         if self.enabled:
@@ -278,6 +326,16 @@ class UpdateManager:
     def request(self, action):
         if action == "status":
             pass
+        elif action == "dismiss_notes":
+            try:
+                self.seen_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                self.seen_file.write_text(VERSION + "\n", encoding="ascii")
+                if os.name == "posix":
+                    os.chmod(self.seen_file, 0o600)
+            except OSError:
+                return {"error": "无法保存更新日志已读状态。"}
+            self.seen_version = VERSION
+            self.show_notes = False
         elif self.state in ("checking", "downloading"):
             return {"error": "请等待当前更新操作完成。"}
         elif action in ("enable", "disable"):
@@ -301,7 +359,9 @@ class UpdateManager:
         else:
             return {"error": "当前无法执行这个更新操作。"}
         return {"current": VERSION, "enabled": self.enabled, "state": self.state, "error": self.error,
-                "available": self.release.version if self.release else None}
+                "available": self.release.version if self.release else None,
+                "available_notes": self.release.notes if self.release else "",
+                "show_notes": self.show_notes}
 
     async def run(self):
         # 使用独立的网络连接，学校登录信息和报告不会传给 GitHub。
