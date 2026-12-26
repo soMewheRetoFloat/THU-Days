@@ -11,7 +11,7 @@ if sys.platform == "win32":
     from Microsoft.Web.WebView2.Core import CoreWebView2WebResourceContext, CoreWebView2WebResourceRequestSourceKinds
     from System import DateTimeOffset, Exception as DotNetError, InvalidOperationException
 
-from campus_http import SEATS, LoginRequired, ServiceError, diagnostic_url, origin
+from campus_http import SEATS, LoginRequired, ServiceError, origin
 from library_seats import BOOKINGS
 from school_auth import AUTH, external_auth_url, seat_callback
 
@@ -218,18 +218,14 @@ class LoginView:
         self.ready = False
         self.finished = False
         self.navigation = args.NavigationId
-        permitted = self.allowed(url)
-        print(f"[dev] Windows nav action {'ALLOW' if permitted else 'BLOCK'}: {diagnostic_url(url)}",
-              file=sys.stderr, flush=True)
-        if not permitted:
+        if not self.allowed(url):
             args.Cancel = True
             self._hide()
             target = seat_callback(url)
             if target and not self.upgraded and self.allowed(target):
                 self._upgrade(target)
                 return
-            self.error = LoginRequired(
-                f"学校登录页跳转到了未授权的地址（{diagnostic_url(url)}），已停止登录。")
+            self.error = LoginRequired("学校登录页跳转到了未授权的地址，已停止登录。")
 
     def _loaded(self, _, args):
         if args.NavigationId == self.navigation:
