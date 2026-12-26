@@ -29,7 +29,7 @@ jobs:
         shell: bash
         run: |
           python -m playwright install-deps chromium
-          sudo apt-get install -y xauth xdotool xclip fonts-noto-cjk fuse3
+          sudo apt-get install -y xauth xdotool xclip openbox fonts-noto-cjk fuse3
           test -r /dev/fuse
           test -w /dev/fuse
       - name: Update the published AppImage and relaunch

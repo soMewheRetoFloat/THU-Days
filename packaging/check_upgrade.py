@@ -150,16 +150,34 @@ def linux(path, version, env):
         ["xdotool", "search", "--sync", "--onlyvisible", "--name", "清华园里的一年"],
         text=True, timeout=60,
     ).splitlines()
-    subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True, timeout=10)
+    subprocess.run(["xdotool", "windowactivate", "--sync", window,
+                    "mousemove", "--window", window, "12", "220", "click", "1"],
+                   check=True, timeout=10)
 
     def keys(*names):
-        subprocess.run(["xdotool", "key", "--delay", "80", *names], check=True, timeout=10)
+        active = subprocess.check_output(["xdotool", "getactivewindow"], text=True, timeout=5)
+        if active.strip() != window:
+            raise RuntimeError("应用窗口已失去焦点")
+        subprocess.run(["xdotool", "key", "--clearmodifiers", "--delay", "100", *names],
+                       check=True, timeout=10)
+
+    # 只在启动时清空独立桌面的剪贴板。每个阶段要读到新的提示才能通过。
+    clipboard = ["xclip", "-selection", "clipboard", "-target", "UTF8_STRING"]
+    subprocess.run(clipboard, input=b" ", check=True, timeout=5)
+    previous = None
 
     def read():
-        clipboard = ["xclip", "-selection", "clipboard"]
-        subprocess.run(clipboard, input=b" ", check=True, timeout=5)
-        keys("ctrl+a", "ctrl+c")
-        return subprocess.check_output([*clipboard, "-o"], text=True, timeout=5)
+        nonlocal previous
+        keys("ctrl+a")
+        keys("ctrl+c")
+        time.sleep(0.25)
+        text = subprocess.check_output([*clipboard, "-o"], text=True, timeout=5)
+        labels = ("切换账号", "更新", "一键生成年度总结", "应用更新", "当前版本", "下载并更新")
+        state = (len(text), [label for label in labels if label in text])
+        if state != previous:
+            print("桌面复制字符数和匹配文字", *state)
+            previous = state
+        return text
 
     def home_ready():
         text = read()
@@ -171,7 +189,7 @@ def linux(path, version, env):
 
     # 窗口标题先于首页脚本就绪。等页面能响应键盘并显示控件后再开始导航。
     wait_until(proc, home_ready, "等待首页显示更新按钮并响应复制", 25)
-    print("首页已显示切换账号、更新和年度总结按钮")
+    print("已读取首页文字")
     # 品牌、六个栏目、年份、切换账号、更新。
     keys(*(["Tab"] * 10), "space")
     wait_until(proc, lambda: "应用更新" in read(), "等待展开应用更新面板", 15)
@@ -181,10 +199,26 @@ def linux(path, version, env):
     return proc
 
 
+def upgrade(path, env, run):
+    name, _, new_digest = ASSETS[sys.platform]
+    for version in (OLD, NEW):
+        proc = run(path, version, env)
+        code = proc.wait(timeout=90)
+        print("关闭窗口", version, "退出码", code)
+        if code:
+            raise RuntimeError(f"{version} 未正常退出")
+        # Windows 在启动器退出后由独立进程完成替换，等待它移除下载目录。
+        wait_until(None, lambda: not any(path.parent.glob(".thu-update-*")), "等待清理更新目录", 130)
+        verify(path, new_digest, f"{version} 退出后原路径")
+        if not os.access(path, os.X_OK):
+            raise RuntimeError("更新后缺少执行权限")
+    print(f"{name} 已完整验证 {OLD} → {NEW}")
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("THU_TEST_RUNNER") != "github-hosted":
         raise RuntimeError("仅在 GitHub 托管的独立测试桌面执行")
-    name, old_digest, new_digest = ASSETS[sys.platform]
+    name, old_digest, _ = ASSETS[sys.platform]
     work = Path(__file__).resolve().parents[1] / ".thu-days" / "work"
     work.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=work))
@@ -195,22 +229,14 @@ def main():
     env = dict(os.environ, TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder))
     if sys.platform == "linux":
         env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"))
-        run = linux
+        with subprocess.Popen(["openbox", "--sm-disable"], env=env) as manager:
+            try:
+                upgrade(path, env, linux)
+            finally:
+                manager.terminate()
     else:
         env["LOCALAPPDATA"] = str(home)
-        run = windows
-    for version in (OLD, NEW):
-        proc = run(path, version, env)
-        code = proc.wait(timeout=90)
-        print("关闭窗口", version, "退出码", code)
-        if code:
-            raise RuntimeError(f"{version} 未正常退出")
-        # Windows 在启动器退出后由独立进程完成替换，等待它移除下载目录。
-        wait_until(None, lambda: not any(folder.glob(".thu-update-*")), "等待清理更新目录", 130)
-        verify(path, new_digest, f"{version} 退出后原路径")
-        if not os.access(path, os.X_OK):
-            raise RuntimeError("更新后缺少执行权限")
-    print(f"{name} 已完整验证 {OLD} → {NEW}")
+        upgrade(path, env, windows)
 
 
 if __name__ == "__main__":
