@@ -6,11 +6,19 @@ import unittest
 
 import httpx
 
+from release_cli import patch_version
 from release_update import (ASSETS, VERSION, Release, UpdateError, check_url, ensure_unchanged,
                             file_id, verify, version_numbers)
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_patch_version(self):
+        self.assertEqual(patch_version("1.0.0"), "1.0.1")
+        self.assertEqual(patch_version("2.10.99"), "2.10.100")
+        for value in ("v1.0.1", "1.02.1", "1.0.1-rc1", "1.0.99999999"):
+            with self.subTest(value=value), self.assertRaises(UpdateError):
+                patch_version(value)
+
     def test_stable_versions(self):
         self.assertEqual(version_numbers(VERSION), tuple(int(x) for x in VERSION.split(".")))
         self.assertGreater(version_numbers("1.10.0"), version_numbers("1.9.9"))

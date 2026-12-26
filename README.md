@@ -62,11 +62,19 @@ macOS 和 Windows 从源码启动只需安装 `requirements.txt` 中的依赖。
 - 构建 Windows x64 版需要 Python 3.12、pip 和 Go。先运行 `python -m pip install packaging` 安装构建时使用的依赖检查工具，再运行 `python packaging/windows/build.py`。
 - 在 Ubuntu 22.04 x86_64 上构建 Linux 版需要 Python 3.12。按 [发布流程](.github/workflows/release.yml) 安装系统依赖和 `packaging/linux/requirements.txt`，然后运行 `bash packaging/linux/build.sh`。
 
-维护者可在 GitHub Actions 手动执行构建和自检。发布时先更新 `release_update.py` 的 `VERSION`，再为通过验证的提交推送同名版本标签，例如 `v1.0.0`。三端构建成功后，工作流会将安装包和 `SHA256SUMS` 一起发布到 GitHub Releases。
-
 macOS 使用 `packaging/THU-Days.icns` 作为应用图标。Windows 启动器、主窗口和网页标签共用 `static/THU-Days.ico`。更换图标时请同时更新这两个文件并重新构建。
 
 安装包保存在 `dist`。制作本地下载页时，将 `packaging/download.html` 复制为 `dist/index.html`，再将 `static/library-desk.svg` 复制到 `dist`。
+
+## 发布补丁版本
+
+在 macOS 或 Linux 的仓库根目录执行 `./release patch`。命令需要 Git、已登录的 GitHub CLI 和安装了项目依赖的 `.thu-days/venv`。如果已将仓库里的 `release` 加入 PATH，可以直接运行 `release patch`。
+
+发布前先将经过审查的改动提交并推送至 `main`，确认工作区和暂存区干净。运行 `release patch --dry-run` 可预览目标仓库与版本。若需单独审查版本变化，先执行 `release patch --prepare`，核对 `VERSION` 后再运行 `release patch`。
+
+命令核对远端、当前正式版和标签，递增 `VERSION` 的最后一位，运行测试，只提交版本文件，再将提交和标签一起推送。三端构建及自检通过后，GitHub Actions 发布安装包及 `SHA256SUMS`，命令会等到发布完成并检查附件。手动触发工作流只构建和自检。
+
+若本地已有版本提交而网络中断，运行 `release patch --resume`。它会核对远端、父提交、版本号和完整差异，重跑测试后推送同一提交。若标签已推送但构建失败，请在命令打印的 Actions 链接中查看失败步骤，修复环境问题后重跑失败任务。
 
 ## 单独查询
 

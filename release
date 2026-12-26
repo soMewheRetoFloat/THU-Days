@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+script=$(realpath "$0")
+root=$(dirname "$script")
+exec "$root/.thu-days/venv/bin/python" -B "$root/release_cli.py" "$@"
