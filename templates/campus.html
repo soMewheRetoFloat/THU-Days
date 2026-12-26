@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ label }} · 清华园里的一年</title>
+    <link rel="icon" href="/static/THU-Days.ico">
+    <link rel="stylesheet" href="/static/site.css">
+    <link rel="stylesheet" href="/static/campus.css">
+  </head>
+  <body class="journal" data-module="{{ section }}">
+    {% include "navigation.html" %}
+    <main class="notebook">
+    {% if section == 'overview' %}
+      <section class="cover">
+        <div>
+          <p class="eyebrow"><span data-year></span> 年度手记</p>
+          <h1>清华园里的一年</h1>
+          <p id="opening">选好年份，查看食堂、自习、课程、场馆预约和借阅记录。</p>
+          <div class="cover-actions">
+            <button type="button" class="action" id="generate" hidden>一键生成年度总结 →</button>
+            <a class="action" href="/?module=dining" id="begin">从食堂开始 →</a>
+          </div>
+          <p class="account-hint" id="trust" hidden>请在清华统一认证页面核对学校域名并完成验证。是否允许统一登录、是否需要补充验证，以学校页面为准。是否信任这台设备由你决定。重新生成只更新所选年份的在线记录，保留手动添加或导入的记录和自选时段报告。</p>
+        </div>
+        <img src="/static/library-desk.svg" alt="" width="760" height="495">
+      </section>
+      <section id="annual" class="paper" hidden aria-label="年度查询进度">
+        <div class="paper-head">
+          <h2 id="annualTitle">正在准备年度总结</h2>
+          <div class="batch-actions">
+            <span id="progressCount"></span>
+            <button type="button" id="stop" hidden>停止查询</button>
+          </div>
+        </div>
+        <progress id="annualMeter" value="0" max="5" aria-label="已完成查询的栏目数"></progress>
+        <p>查询进度只统计学校记录。下方各栏目还会汇总手动添加和导入的记录。</p>
+        <ol id="steps"></ol>
+        <p id="progress" role="status"></p>
+        <p id="failures" role="alert" hidden></p>
+        <div class="batch-actions">
+          <button type="button" id="retry" class="secondary" hidden>重试这一项</button>
+          <button type="button" id="skip" class="secondary" hidden>跳过并继续</button>
+        </div>
+      </section>
+      <section aria-label="五个篇章" class="chapters" id="chapters"></section>
+      <section id="months" class="paper" hidden>
+        <div class="paper-head">
+          <div><h2>十二个月的足迹</h2><p>每根柱子代表当月有记录的天数。选择月份，翻看当时的日常。</p></div>
+        </div>
+        <div id="bars" aria-label="按月查看"></div>
+        <div id="monthDays"></div>
+      </section>
+      <section class="pair" id="story" hidden>
+        <div class="paper"><p class="eyebrow" id="highlight"></p><h2 id="storyDay"></h2><div id="moments"></div></div>
+        <div class="paper"><p class="eyebrow">翻一翻</p><h2>常出现在记录里的名字</h2><div id="favorites"></div></div>
+      </section>
+    {% else %}
+      {% set field = {'courses':'课程名称','sports':'运动项目','books':'书名'}[section] %}
+      <div class="page-title">
+        <p class="eyebrow"><span data-year></span> 年度手记 / {{ label }}</p>
+        <h1>{{ {'courses':'我的课表','sports':'我的运动日记','books':'我的借阅书单'}[section] }}</h1>
+        <p>{{ {'courses':'按教学日历统计课程安排。调课和考试单列，排课次数不代表出勤。','sports':'记录参加过的运动。预约场地后，按实际运动的日期、时长和距离填写。','books':'按借出日期记录每一次借阅。同一本书不同日期借出，分别计次。'}[section] }}</p>
+      </div>
+      <section class="journal-columns">
+        <div class="paper sources">
+          {% if section == 'courses' %}
+            <h2>从网络学堂查询</h2>
+            <p>从网络学堂的教学日历读取所选年份的课程安排。</p>
+            <button class="action" type="button" id="calendar" hidden>读取这一年课表 →</button>
+            <a id="calendarLink" href="https://learn.tsinghua.edu.cn/f/wlxt/calendar/student/view" target="_blank" rel="noopener noreferrer">打开教学日历 ↗</a>
+          {% elif section == 'sports' %}
+            <h2>查看场馆预约</h2>
+            <p>查询「个人中心」的普通预约和活动预约。只统计当年已结束的预约，排除取消和违约记录。运动次数、时长和距离按你添加或导入的记录计算。</p>
+            <button class="action" type="button" id="venues" hidden>查询这一年的预约 →</button>
+            <a class="school-link" href="https://www.sports.tsinghua.edu.cn/venue/index.html" target="_blank" rel="noopener noreferrer">打开体育场馆预约 ↗</a>
+          {% else %}
+            <h2>查看当前借阅和借阅历史</h2>
+            <p>合并「我的图书馆」的两份书单。未还本数只统计所选年份借出、查询时仍在「当前借阅」中的书。</p>
+            <button class="action" type="button" id="borrow" hidden>查询这一年的借阅 →</button>
+            <a class="school-link" href="https://discover.lib.tsinghua.edu.cn/ulink/hs/redirect/zh" target="_blank" rel="noopener noreferrer">打开我的图书馆 ↗</a>
+          {% endif %}
+          <div id="singleProgress" hidden>
+            <span id="singleStage" role="status"></span>
+            <button type="button" id="stop">停止查询</button>
+          </div>
+          <p role="status" id="notice" aria-live="polite"></p>
+          <div class="divider"></div>
+          <h2>添加{{ label }}记录</h2>
+          <p>表格首行包含「日期」和「{{ field }}」。{% if section == 'sports' %}还可填写「时长(分钟)」和「距离(公里)」。{% endif %}只保留所选年份的记录。</p>
+          <button class="secondary" id="chooseFile">选择文件</button>
+          <input type="file" id="file" accept=".csv,.tsv,.xlsx{% if section == 'courses' %},.ics{% endif %}" hidden>
+          <p class="formats">{% if section == 'courses' %}课程日历 ICS、{% endif %}Excel (.xlsx)、CSV 或 TSV，最多 5 MB</p>
+          <details>
+            <summary>粘贴表格</summary>
+            <form id="paste">
+              <label>从表格中连同首行一起复制<textarea rows="4" name="text" required placeholder="日期&#9;{{ field }}"></textarea></label>
+              <button class="secondary">导入表格</button>
+            </form>
+          </details>
+          <details>
+            <summary>手动添加一条</summary>
+            <form id="manual">
+              <label>日期<input type="date" name="day" required></label>
+              <label>{{ field }}<input name="name" required maxlength="160" pattern=".*\S.*"></label>
+              {% if section != 'books' %}
+              <label>开始时间（选填）<input name="time" type="time"></label>
+              <label>时长（分钟，选填）<input name="minutes" type="number" min="0" max="1440"></label>
+              {% endif %}
+              {% if section == 'sports' %}
+              <label>距离（公里，选填）<input name="km" type="number" step="0.01" min="0" max="10000"></label>
+              {% endif %}
+              <button class="secondary">添加记录</button>
+            </form>
+          </details>
+        </div>
+        <div class="paper entries">
+          <div class="paper-head"><h2>这一年的{{ label }}</h2><a href="/">查看总览 →</a></div>
+          <p id="stats"></p>
+          <div id="entries"></div>
+          <button class="secondary" id="more" type="button" hidden>查看更多</button>
+        </div>
+      </section>
+    {% endif %}
+      <footer>
+        <span id="privacy">报告仅供本次查看。登录数据可能临时写入磁盘。换人使用前，请点「切换账号」清除本次登录数据和报告。</span>
+        <a href="https://github.com/ZaytsevZY/THU-Days" target="_blank" rel="noopener noreferrer">基于 THU-Days 改编 · 非校方应用</a>
+      </footer>
+    </main>
+    <script src="/static/report-session.js"></script>
+    <script src="/static/{{ 'overview' if section == 'overview' else 'journal' }}.js"></script>
+  </body>
+</html>

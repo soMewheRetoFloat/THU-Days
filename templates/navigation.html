@@ -1,0 +1,47 @@
+<link rel="stylesheet" href="/static/annual.css">
+<link rel="stylesheet" href="/static/updates.css">
+<script src="/static/native.js"></script>
+<script src="/static/annual.js" defer></script>
+<script src="/static/updates.js" defer></script>
+{% if example is not defined %}
+  <div id="authBar" role="region" aria-labelledby="authTitle" hidden>
+    <strong id="authTitle">清华统一认证</strong>
+    <span id="authHost" dir="ltr" role="status"></span>
+    <button type="button" id="cancelLogin" class="secondary">取消登录</button>
+  </div>
+{% endif %}
+<div class="campus-bar">
+  <div class="campus-inner">
+    <a class="campus-brand" href="/">THU<span>·</span>Days</a>
+    <nav aria-label="校园年度总结">
+      {% for key, text in [('overview','总览'), ('dining','食堂'), ('library','自习'), ('courses','课程'), ('sports','运动'), ('books','借阅')] %}
+      <a href="{{ '/' if key == 'overview' else '/?module=' ~ key }}" {% if key == section %}aria-current="page"{% endif %}>{{ text }}</a>
+      {% endfor %}
+    </nav>
+    {% if example is defined and example %}
+      <a class="sample-return" href="/?module={{ section }}">退出样例</a>
+    {% else %}
+      <div class="year-actions">
+        <select id="year" aria-label="选择年份" data-section="{{ section }}">
+          {% if library is defined %}<option value="custom">自定义日期</option>{% endif %}
+        </select>
+        <button id="forget" type="button" hidden>切换账号</button>
+        <div id="updates" hidden>
+          <button id="updateToggle" type="button" aria-expanded="false" aria-controls="updatePanel">更新</button>
+          <section id="updatePanel" aria-labelledby="updateTitle" hidden>
+            <div class="update-heading">
+              <strong id="updateTitle">应用更新</strong>
+              <span id="updateVersion"></span>
+            </div>
+            <label><input type="checkbox" id="updateAuto" disabled>启动时自动检查更新</label>
+            <div id="updateStatus" role="status" aria-atomic="true">正在读取版本信息…</div>
+            <div class="update-actions">
+              <button id="updateCheck" type="button" disabled>检查更新</button>
+              <button id="updateInstall" type="button" hidden>下载并更新</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    {% endif %}
+  </div>
+</div>

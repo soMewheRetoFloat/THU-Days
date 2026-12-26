@@ -1,0 +1,318 @@
+import asyncio
+import ctypes
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import httpx
+
+
+VERSION = "1.0.0"
+REPOSITORY = "soMewheRetoFloat/THU-Days"
+LATEST = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
+ASSETS = {"darwin": "THU-Days.dmg", "win32": "THU-Days.exe", "linux": "THU-Days-linux-x86_64.AppImage"}
+HOSTS = {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+         "github-releases.githubusercontent.com"}
+LIMIT = 600 * 1024 * 1024
+
+
+class UpdateError(Exception):
+    pass
+
+
+def version_numbers(value):
+    if not isinstance(value, str) or not re.fullmatch(r"(?:0|[1-9][0-9]{0,7})(?:\.(?:0|[1-9][0-9]{0,7})){2}", value):
+        raise UpdateError("无法确认正式版的版本号。")
+    return tuple(map(int, value.split(".")))
+
+
+@dataclass(frozen=True)
+class Release:
+    version: str
+    size: int
+    digest: str
+
+    @property
+    def url(self):
+        return f"https://github.com/{REPOSITORY}/releases/download/v{self.version}/{ASSETS[sys.platform]}"
+
+    @classmethod
+    def parse(cls, data):
+        if data["draft"] is not False or data["prerelease"] is not False or not data["tag_name"].startswith("v"):
+            raise UpdateError("这条发布记录不是正式版。")
+        version = data["tag_name"][1:]
+        version_numbers(version)
+        files = [a for a in data["assets"] if a["name"] == ASSETS[sys.platform]]
+        if len(files) != 1 or files[0]["state"] != "uploaded":
+            raise UpdateError("最新版本缺少当前系统的安装包。")
+        asset = files[0]
+        size, digest = asset["size"], asset["digest"]
+        if type(size) is not int or not 0 < size <= LIMIT or not re.fullmatch("sha256:[0-9a-f]{64}", digest):
+            raise UpdateError("安装包大小或校验值无效。")
+        release = cls(version, size, digest[7:])
+        if asset["browser_download_url"] != release.url:
+            raise UpdateError("下载地址与发布仓库不符。")
+        return release
+
+
+def check_url(url):
+    if url.scheme != "https" or url.host not in HOSTS or url.port is not None or url.userinfo:
+        raise UpdateError("下载地址不属于 GitHub。")
+
+
+def verify(file, release):
+    if file.is_symlink() or not file.is_file() or file.stat().st_size != release.size:
+        raise UpdateError("更新文件不完整。")
+    with file.open("rb") as content:
+        if hashlib.file_digest(content, "sha256").hexdigest() != release.digest:
+            raise UpdateError("更新文件的 SHA-256 校验失败。")
+
+
+async def download(client, release, path):
+    url = httpx.URL(release.url)
+    for _ in range(5):
+        check_url(url)
+        async with client.stream("GET", url) as response:
+            if response.has_redirect_location:
+                url = response.next_request.url
+                continue
+            response.raise_for_status()
+            total = 0
+            with path.open("xb") as dest:
+                async for block in response.aiter_raw():
+                    total += len(block)
+                    if total > release.size:
+                        raise UpdateError("更新文件超过发布的大小。")
+                    dest.write(block)
+                dest.flush()
+                os.fsync(dest.fileno())
+            verify(path, release)
+            return
+    raise UpdateError("下载地址跳转次数过多。")
+
+
+def locations():
+    if sys.platform == "darwin":
+        target = Path(sys.executable).resolve().parents[2]
+        base = Path.home() / "Library" / "Application Support"
+    elif sys.platform == "win32":
+        target = Path(os.environ["THU_DAYS_LAUNCHER"])
+        base = Path(os.environ["LOCALAPPDATA"])
+    else:
+        target = Path(os.environ["APPIMAGE"])
+        base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return target, base / "THU-Days" / "disable-auto-update"
+
+
+def stage_mac(image, version):
+    mount = image.parent / "volume"
+    mount.mkdir()
+    app = image.parent / "THU-Days.app"
+    subprocess.run(["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen",
+                    "-mountpoint", mount, image], check=True, stdin=subprocess.DEVNULL)
+    try:
+        subprocess.run(["/usr/bin/ditto", mount / app.name, app], check=True)
+    finally:
+        subprocess.run(["/usr/bin/hdiutil", "detach", mount], check=True)
+    check_mac(app, version)
+
+
+def check_mac(app, version):
+    with (app / "Contents/Info.plist").open("rb") as source:
+        info = plistlib.load(source)
+    if (app.is_symlink() or info["CFBundleIdentifier"] != "org.thudays.annual"
+            or info["CFBundleShortVersionString"] != version or info["CFBundleExecutable"] != "THU-Days"):
+        raise UpdateError("应用标识或版本号与发布信息不符。")
+    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
+
+
+def swap_mac(app, target):
+    # 两个应用位于同一文件系统，交换失败时保留原应用。
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(os.fsencode(app), os.fsencode(target), 0x00000002) != 0:  # RENAME_SWAP
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+def handoff_windows(file, target, release, identity):
+    import _winapi
+
+    # 等待启动器退出后才更换正在使用的 exe。只向子进程传递等待权限。
+    handle = _winapi.OpenProcess(0x00100000, True, os.getppid())
+    try:
+        startup = subprocess.STARTUPINFO()
+        startup.lpAttributeList = {"handle_list": [handle]}
+        child = subprocess.Popen([sys.executable, "-I", "-B", str(Path(__file__).resolve())],
+                                 startupinfo=startup, stdin=subprocess.PIPE)
+        with child.stdin:
+            child.stdin.write(json.dumps([handle, str(file), str(target), release.__dict__, identity]).encode())
+    finally:
+        _winapi.CloseHandle(handle)
+
+
+def replace_windows():
+    import _winapi
+
+    handle, file, target, release, identity = json.load(sys.stdin.buffer)
+    file, target = Path(file), Path(target)
+    if (target != Path(os.environ["THU_DAYS_LAUNCHER"]) or target.suffix.lower() != ".exe"
+            or file.name != ASSETS["win32"] or file.parent.parent != target.parent
+            or not file.parent.name.startswith(".thu-update-") or file.parent.is_symlink()):
+        raise UpdateError("安装目录无效。")
+    try:
+        if _winapi.WaitForSingleObject(handle, 120000) != _winapi.WAIT_OBJECT_0:
+            raise UpdateError("等待旧版退出超时。")
+        verify(file, Release(**release))
+        ensure_unchanged(target, identity)
+        os.replace(file, target)
+        file.parent.rmdir()
+    except (OSError, UpdateError):
+        ctypes.windll.user32.MessageBoxW(None, "更新失败。请重新打开应用并检查更新。", "THU-Days", 0x30)
+        raise
+
+
+def file_id(path):
+    stat = path.stat()
+    return [stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size]
+
+
+def ensure_unchanged(target, identity):
+    if target.is_symlink() or file_id(target) != identity:
+        raise UpdateError("应用文件已变更，请重新打开应用。")
+
+
+class UpdateManager:
+    def __init__(self):
+        self.target, self.disabled = locations()
+        self.identity = file_id(self.target)
+        self.enabled = not self.disabled.exists()
+        self.state = "idle"
+        self.error = None
+        self.task = self.release = self.folder = None
+        self.preparing = False
+
+    def start(self):
+        if self.enabled:
+            self.request("check")
+
+    def request(self, action):
+        if action == "status":
+            pass
+        elif self.state in ("checking", "downloading"):
+            return {"error": "请等待当前更新操作完成。"}
+        elif action in ("enable", "disable"):
+            try:
+                if action == "enable":
+                    self.disabled.unlink(missing_ok=True)
+                else:
+                    self.disabled.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    self.disabled.touch(mode=0o600)
+            except OSError:
+                return {"error": "无法保存自动检查设置。"}
+            self.enabled = action == "enable"
+        elif action == "check" and self.state != "ready":
+            self.release = self.error = None
+            self.state = "checking"
+            self.task = asyncio.create_task(self.run())
+        elif action == "install" and self.state == "available":
+            self.state = "downloading"
+            self.task = asyncio.create_task(self.run())
+        else:
+            return {"error": "当前无法执行这个更新操作。"}
+        return {"current": VERSION, "enabled": self.enabled, "state": self.state, "error": self.error,
+                "available": self.release.version if self.release else None}
+
+    async def run(self):
+        # 使用独立的网络连接，学校登录信息和报告不会传给 GitHub。
+        try:
+            async with httpx.AsyncClient(headers={"User-Agent": f"THU-Days/{VERSION}", "Accept-Encoding": "identity"},
+                                         timeout=httpx.Timeout(30, connect=10), follow_redirects=False) as client:
+                if self.state == "checking":
+                    response = await client.get(LATEST)
+                    response.raise_for_status()
+                    release = Release.parse(response.json())
+                    if version_numbers(release.version) > version_numbers(VERSION):
+                        self.release = release
+                        self.state = "available"
+                    else:
+                        self.state = "current"
+                else:
+                    await self.prepare(client)
+                    self.state = "ready"
+        except UpdateError as exc:
+            self.error = str(exc)
+        except httpx.HTTPError:
+            self.error = "连接 GitHub 失败，请检查网络或稍后重试。"
+        except (KeyError, TypeError, AttributeError, ValueError, plistlib.InvalidFileException):
+            self.error = "无法确认发布信息，请稍后重试。"
+        except (OSError, subprocess.CalledProcessError):
+            self.error = "准备更新失败，请确认磁盘空间和应用所在目录的写入权限。"
+        finally:
+            if self.error:
+                self.state = "error"
+            if self.state != "ready":
+                self.cleanup()
+
+    async def prepare(self, client):
+        ensure_unchanged(self.target, self.identity)
+        suffix = {"darwin": ".app", "win32": ".exe", "linux": ".appimage"}[sys.platform]
+        if not self.target.is_absolute() or self.target.suffix.lower() != suffix:
+            raise UpdateError("请保留原应用的文件扩展名。")
+        if not os.access(self.target.parent, os.W_OK):
+            raise UpdateError("请先把应用移到有写入权限的文件夹，再打开应用更新。")
+        self.folder = Path(tempfile.mkdtemp(dir=self.target.parent, prefix=".thu-update-"))
+        file = self.folder / ASSETS[sys.platform]
+        await download(client, self.release, file)
+        if sys.platform == "darwin":
+            self.preparing = True
+            try:
+                await asyncio.to_thread(stage_mac, file, self.release.version)
+            finally:
+                self.preparing = False
+        elif sys.platform == "linux":
+            file.chmod(0o755)
+
+    def cleanup(self):
+        if self.folder:
+            shutil.rmtree(self.folder)
+            self.folder = None
+
+    async def close(self):
+        if self.task and not self.task.done():
+            if not self.preparing:
+                self.task.cancel()
+            try:
+                await self.task
+            except asyncio.CancelledError:
+                return
+        if self.state != "ready":
+            return
+        try:
+            file = self.folder / ASSETS[sys.platform]
+            verify(file, self.release)
+            ensure_unchanged(self.target, self.identity)
+            if sys.platform == "darwin":
+                app = self.folder / "THU-Days.app"
+                check_mac(app, self.release.version)
+                swap_mac(app, self.target)
+            elif sys.platform == "win32":
+                handoff_windows(file, self.target, self.release, self.identity)
+                self.folder = None
+            else:
+                os.replace(file, self.target)
+        finally:
+            self.cleanup()
+
+
+if __name__ == "__main__" and sys.platform == "win32":
+    replace_windows()

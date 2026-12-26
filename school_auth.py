@@ -1,0 +1,242 @@
+import asyncio
+import json
+import os
+from contextlib import AsyncExitStack, asynccontextmanager
+from urllib.parse import urlencode, urlsplit
+
+from campus_http import CARD, DISCOVERY, LEARN, LOGIN, ORIGINS, SEATS, SPORTS, LoginRequired, origin
+
+
+INFO = "https://info.tsinghua.edu.cn/f/info/gxfw_fg/common/index"
+AUTH = (LOGIN, "https://idp.tsinghua.edu.cn")
+
+
+def seat_callback(url):
+    # 座位系统指定的回调使用 HTTP。仅对这个入口保留查询参数并使用 HTTPS。
+    parts = urlsplit(url)
+    if (parts.scheme == "http" and parts.netloc == urlsplit(SEATS).netloc
+            and parts.path == "/api/id_tsinghua_callback" and parts.query and not parts.fragment):
+        return parts._replace(scheme="https").geturl()
+    return None
+
+
+LABELS = {"info": "信息门户", "dining": "校园卡", "library": "图书馆座位",
+          "courses": "网络学堂", "sports": "体育场馆", "books": "图书馆借阅"}
+SELECT_LOGIN = """() => {
+    const box = [...document.querySelectorAll('input[type=checkbox][name=singleLogin]')]
+        .find(el => el.getClientRects().length && getComputedStyle(el).visibility === "visible");
+    if (!box) return true;
+    if (!box.dataset.thuWatch) {
+        box.dataset.thuWatch = "1";
+        box.addEventListener('click', event => {
+            if (event.isTrusted) box.dataset.thuManual = "1";
+        });
+    }
+    if (document.readyState !== "complete") return false;
+    if (!box.disabled && !box.checked && !box.dataset.thuManual) box.click();
+    return true;
+}"""
+
+
+async def login_page(context):
+    page = await context.new_page()
+    session = await context.new_cdp_session(page)
+
+    async def secure_request(event):
+        # 在 Chromium 发出明文请求前处理每次跳转，座位回调只向对应的 HTTPS 入口发送。
+        target = seat_callback(event["request"]["url"])
+        params = {"requestId": event["requestId"]}
+        if target and event["request"]["method"] == "GET":
+            await session.send("Fetch.fulfillRequest", {
+                **params, "responseCode": 307, "responseHeaders": [{"name": "Location", "value": target}],
+            })
+        else:
+            await session.send("Fetch.failRequest", {**params, "errorReason": "BlockedByClient"})
+
+    session.on("Fetch.requestPaused", secure_request)
+    await session.send("Fetch.enable", {"patterns": [{"urlPattern": "http://*", "requestStage": "Request"}]})
+    return page
+
+
+@asynccontextmanager
+async def login_window(context, cookies, *, background):
+    # Linux 桌面窗口和浏览器测试使用 Playwright。
+    from playwright.async_api import async_playwright
+
+    if not background:
+        if context is None:
+            raise LoginRequired("需要在应用内完成认证。")
+        await context.add_cookies(cookies)
+        page = await login_page(context)
+        try:
+            yield page
+        finally:
+            if not page.is_closed():
+                await page.close()
+        return
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            headless=True, chromium_sandbox=True,
+            channel="chromium" if os.environ.get("PLAYWRIGHT_BROWSERS_PATH") else "chrome",
+            ignore_default_args=["--password-store=basic", "--use-mock-keychain"],
+        )
+        try:
+            ctx = await browser.new_context(no_viewport=True, accept_downloads=False, locale="zh-CN",
+                                            storage_state={"cookies": cookies, "origins": []})
+            yield await login_page(ctx)
+        finally:
+            await browser.close()
+
+
+READY = {
+    "info": r"/我的工作台|教学日历|安全退出|退出登录/.test(document.body.innerText.replace(/\s/g,''))",
+    "dining": "document.querySelector('#logintype')?.value",
+    "library": "!location.pathname.startsWith('/cas/') && location.pathname !== '/api/id_tsinghua_callback'",
+    "courses": "location.pathname.startsWith('/f/wlxt/')",
+    "sports": "localStorage.getItem('token') && document.body.innerText.includes('个人中心')",
+    "books": "localStorage.getItem('primoExploreJwt') && localStorage.getItem('userInfo') && "
+             "document.body.innerText.includes('借阅历史')",
+}
+
+# 只检查登录方式是否可见，不读取账号、密码和验证码。
+ACCOUNT_FORM = r"""() => {
+    const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+    return [...document.querySelectorAll(
+        'input[type=password],input[autocomplete=username],input[name=i_user],input[name=username]'
+    )].some(el => visible(el) && !el.disabled) ||
+        /扫码登录|切换账号登录/.test(document.body.innerText.replace(/\s/g, ''));
+}"""
+NEW_ACCOUNT = "学校要求重新输入账号。请先点右上角「切换账号」清除原有登录和报告，再登录。"
+
+# 自动跳转也会经过认证域名。只有持续显示本人操作控件或明确验证提示时才弹窗。
+INTERACTION = r"""() => {
+    if (!document.body || document.readyState === 'loading') return false;
+    const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+    const form = [...document.querySelectorAll(
+        'input[type=password],input[autocomplete=one-time-code],input[name=i_user],input[name=username]'
+    )].some(el => visible(el) && !el.disabled);
+    const text = document.body.innerText.replace(/\s/g, '');
+    const verify = /请输入验证码|请扫码|扫码登录|二次验证|请确认登录|请在手机|动态口令|请完成身份验证|请使用.*扫码|批准登录|验证身份/.test(text);
+    const consent = [...document.querySelectorAll('button,input[type=submit],[role=button]')]
+        .some(el => visible(el) && !el.disabled && /确认授权|同意授权|继续登录|发送验证码/.test(el.innerText || el.value));
+    return form || verify || consent;
+}"""
+
+
+async def login_state(page, service, *, foreground, bound=False):
+    dest = origin(INFO) if service == "info" else ORIGINS[service][0]
+    state = """({auth, dest, foreground}) => {
+        if (location.origin === dest && document.body && (""" + READY[service] + """)) return 'ready';
+        if (!auth.includes(location.origin)) return false;
+        if (foreground && !(""" + SELECT_LOGIN + """)()) return false;
+        if (!(""" + INTERACTION + """)()) {
+            delete window.thuPromptSince;
+            return false;
+        }
+        window.thuPromptSince ??= performance.now();
+        if (performance.now() - window.thuPromptSince < (foreground ? 650 : 1500)) return false;
+        return (""" + ACCOUNT_FORM + """)() ? 'account' : 'prompt';
+    }"""
+    check = await page.wait_for_function(
+        state, arg={"auth": list(AUTH), "dest": dest, "foreground": foreground}, polling=150, timeout=45000)
+    result = await check.json_value()
+    if result == "account":
+        if bound:
+            raise LoginRequired(NEW_ACCOUNT)
+        return "prompt"
+    return result
+
+
+@asynccontextmanager
+async def interactive_login(context, cookies, url, service, on_prompt, *, bound=False):
+    if url != INFO and origin(url) not in AUTH:
+        raise LoginRequired("学校认证入口已变化，请重新登录。")
+    shown = False
+    try:
+        async with login_window(context, cookies, background=False) as page:
+            await page.goto(url, wait_until="domcontentloaded")
+            while await login_state(page, service, foreground=True, bound=bound) == "prompt":
+                if not shown:
+                    await page.bring_to_front()
+                    await on_prompt(True)
+                    shown = True
+                # 等待本人操作期间不限制时长。离开认证站后只等待校方确认结果。
+                await page.wait_for_function("""auth => !auth.includes(location.origin) ||
+                    (document.body && (""" + ACCOUNT_FORM + """)() && """ +
+                    json.dumps(bound) + ")", arg=list(AUTH), timeout=0)
+                if origin(page.url) in AUTH:
+                    raise LoginRequired(NEW_ACCOUNT)
+            yield page
+    finally:
+        if shown:
+            await on_prompt(False)
+
+
+async def start_service(page, service):
+    if service == "dining":
+        await page.goto(CARD + "/getTYSFLoginUrlRedirect", wait_until="domcontentloaded")
+    elif service == "library":
+        params = urlencode({"callback": SEATS + "/home/web/f_second"})
+        await page.goto(SEATS + "/cas/index.php?" + params, wait_until="domcontentloaded")
+    elif service == "courses":
+        await page.goto(LEARN + "/", wait_until="domcontentloaded")
+        if origin(page.url) == LEARN and page.url.split("?")[0] == LEARN + "/f/login":
+            await page.locator("#loginButtonId").click()
+    elif service == "sports":
+        await page.goto(SPORTS + "/venue/index.html", wait_until="domcontentloaded")
+        login = page.get_by_role("button", name="统一身份认证登录", exact=True)
+        center = page.get_by_role("menuitem", name="个人中心", exact=True)
+        await login.or_(center).filter(visible=True).first.wait_for()
+        if origin(page.url) == SPORTS and await login.is_visible():
+            await login.click()
+    elif service == "books":
+        await page.goto(DISCOVERY + "/ulink/hs/redirect/zh", wait_until="domcontentloaded")
+        login = page.get_by_role("button", name="统一认证", exact=True)
+        await login.or_(page.get_by_role("link", name="借阅历史", exact=True)).filter(visible=True).first.wait_for()
+        if origin(page.url) == DISCOVERY and await login.is_visible():
+            await login.click()
+    else:
+        raise ValueError("没有此项学校服务。")
+
+
+async def service_grant(page, service):
+    if origin(page.url) != ORIGINS[service][0]:
+        raise LoginRequired("学校登录页面发生变化，请重新认证。")
+    if service == "dining":
+        for _ in range(60):
+            if any(c["name"] == "servicehall" and c["value"]
+                   for c in await page.context.cookies(CARD + "/business/querySelfTradeList")):
+                return {}, None
+            await asyncio.sleep(0.25)
+        raise LoginRequired("校园卡尚未签发服务凭证。")
+    if service == "sports":
+        token = await page.evaluate("site => location.origin === site && localStorage.getItem('token')", SPORTS)
+        if not token:
+            raise LoginRequired("场馆系统未建立登录会话。")
+        value = json.loads(token)
+        if not isinstance(value, str) or not value:
+            raise LoginRequired("无法确认场馆系统的登录状态。")
+        return {"token": value}, None
+    if service == "books":
+        grant = await page.evaluate("""site => {
+            if (location.origin !== site) return null;
+            return {token: localStorage.getItem('primoExploreJwt'),
+                    account: JSON.parse(localStorage.getItem('userInfo'))?.accountid};
+        }""", DISCOVERY)
+        if not grant or not grant.get("token") or not grant.get("account"):
+            raise LoginRequired("图书馆未确认读者身份。")
+        return {"PrimoAuthorization": "Bearer " + grant["token"]}, str(grant["account"])
+    return {}, None
+
+
+async def authorize_service(background, service, context, on_prompt, *, bound=False):
+    await start_service(background, service)
+    async with AsyncExitStack() as windows:
+        page = background
+        if await login_state(background, service, foreground=False, bound=bound) == "prompt":
+            cookies = await background.context.cookies([*AUTH, *ORIGINS[service]])
+            page = await windows.enter_async_context(
+                interactive_login(context, cookies, background.url, service, on_prompt, bound=bound))
+            await background.context.add_cookies(await page.context.cookies(list(AUTH)))
+        headers, account = await service_grant(page, service)
+        return headers, account, await page.context.cookies(), await page.evaluate("navigator.userAgent")

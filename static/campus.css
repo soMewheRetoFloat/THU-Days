@@ -1,0 +1,151 @@
+.campus-bar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  color: #392c46;
+  background: #fffdf7;
+  border-bottom: 1px solid #ded8d1;
+  font: 15px/1.5 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.campus-inner, .campus-inner nav, .paper-head, .journal footer, .record, .moment {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.campus-inner, .notebook { width: min(92%, 1190px); margin: auto }
+.campus-inner { min-height: 68px }
+.campus-inner a { color: inherit; text-decoration: none }
+.campus-brand { font: bold 25px Georgia, serif; letter-spacing: -1px }
+.campus-brand span { color: #b66736; padding: 0 2px }
+.campus-inner nav { gap: clamp(16px, 3vw, 42px) }
+.campus-inner nav a { padding: 21px 0 18px; border-bottom: 3px solid transparent }
+.campus-inner nav a:hover, .campus-inner nav [aria-current] { border-color: #745283; font-weight: 650 }
+.campus-inner #year, .sample-return {
+  background: #f5f1f5;
+  border: 1px solid #ddd3df;
+  border-radius: 8px;
+  padding: 7px 11px;
+  color: #523a5e;
+  font: inherit;
+}
+.login .entrance { min-height: calc(100svh - 69px); max-width: 1350px }
+.login .scene-title { margin-top: 10px }
+.journal { background: #f4f0e9; color: #392d40; --sub: #685f68; --line: #e3dcd2 }
+.journal :is(h1,h2) { font-family: var(--serif); line-height: 1.22; letter-spacing: -.03em }
+.journal h1 { font-size: clamp(34px,5.1vw,72px) }
+.journal h2 { font-size: clamp(22px,2.35vw,32px) }
+.journal p { color: var(--sub); line-height: 1.8; margin: 12px 0 }
+.journal .eyebrow, .chapters small {
+  color: #845a37;
+  letter-spacing: .1em;
+  font-weight: 650;
+  font-size: 14px;
+  margin: 0 0 14px;
+}
+.cover, .journal-columns, .pair, .chapters { display: grid; gap: 18px }
+.cover {
+  grid-template-columns: 1.1fr 1fr;
+  align-items: center;
+  margin: 28px 0 18px;
+  border-radius: 22px;
+  background: linear-gradient(116deg,#fffaf0 10%, #f6ebeb 54%, #e7dce7);
+  overflow: hidden;
+  border: 1px solid #ded6d1;
+}
+.cover > div { padding: clamp(26px,4vw,62px) 0 clamp(26px,4vw,62px) clamp(25px,4vw,62px) }
+.cover img, .entries img { width: 100%; height: auto; display: block }
+.cover img { align-self: end }
+.cover h1 { font-size: clamp(32px, 4.6vw, 66px) }
+#opening, .page-title > p:last-child { font-size: 16px; max-width: 38em }
+.action, .secondary {
+  display: inline-block;
+  text-decoration: none;
+  padding: 11px 20px;
+  background: #593d66;
+  border-radius: 9px;
+  color: white;
+  font-weight: 600;
+}
+.cover .action { margin-top: 14px }
+.secondary { background: #efe9f0; color: #573963 }
+.journal a.action:hover, .journal button:hover { filter: brightness(.95) }
+.chapters { grid-template-columns: repeat(5,1fr); gap: 13px }
+.chapters a, .paper {
+  padding: clamp(20px,2.5vw,36px);
+  border-radius: 16px;
+  background: #fffdf7;
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+.chapters a {
+  border-top: 4px solid #929f73;
+  display: flex;
+  flex-direction: column;
+  text-decoration: none;
+  padding: clamp(15px,1.7vw,23px);
+}
+.chapters a:nth-child(2) { border-top-color: #937593 }
+.chapters a:nth-child(3) { border-top-color: #b56847 }
+.chapters a:nth-child(4) { border-top-color: #578091 }
+.chapters a:nth-child(5) { border-top-color: #c49a51 }
+.chapters a:hover { background: #fff9ed; border-bottom-color: #cba773 }
+.chapters strong { font: 700 clamp(22px,2vw,29px)/1.24 var(--serif); margin: 6px 0 16px }
+.chapters span, .journal footer, .journal .formats { color: var(--sub); font-size: 13px; margin-top: auto }
+.journal footer { flex-wrap: wrap; margin: 30px 0; gap: 8px }
+.journal-columns { grid-template-columns: minmax(315px, 2fr) 3fr; align-items: start }
+.page-title { padding: 38px 0 15px }
+.journal .page-title h1 { font-size: clamp(33px,4vw,52px) }
+.divider { height: 1px; background: var(--line); margin: 24px 0 }
+.journal .formats { margin: 8px 0 14px }
+.sources details { border-top: 1px solid var(--line); padding: 12px 0 }
+.sources summary { font-weight: 600 }
+.sources label { display: block; margin: 14px 0; font-size: 14px }
+.sources input, .sources textarea {
+  color: inherit;
+  font: inherit;
+  margin-top: 5px;
+  padding: 10px;
+  width: 100%;
+  border: 1px solid #d7cdda;
+  border-radius: 7px;
+}
+.sources textarea { resize: vertical }
+.journal #notice:not(:empty) { padding: 12px; background: #f5eade; color: #733e15; border-radius: 7px }
+.entries img { max-width: 420px; margin: 12px auto 0 }
+.moment, .record { padding: 12px 0; border-top: 1px solid var(--line) }
+.moment span, .record span { flex: 1; overflow-wrap: anywhere }
+.moment small, .record time { color: var(--sub); white-space: nowrap; font-variant-numeric: tabular-nums }
+.record button { padding: 5px; background: transparent; color: #875445; font-size: 13px }
+#months, .pair { margin-top: 18px; scroll-margin-top: 125px }
+.pair { grid-template-columns: 1fr 1fr }
+.pair h2 { margin-bottom: 18px }
+#bars { display: grid; grid-template-columns: repeat(12,1fr); gap: 6px; min-height: 144px }
+#bars button { display: flex; flex-direction: column; gap: 6px; justify-content: end; align-items: center; background: none; padding: 0 }
+#bars button:disabled { cursor: default }
+#bars i { width: 70%; max-width: 56px; background: #b5a1ba; border-radius: 5px 5px 0 0 }
+#bars [aria-pressed=true] i { background: #5e426c }
+#monthDays { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 24px }
+#monthDays button { padding: 6px 10px; border-radius: 6px; background: #efe9f0 }
+#monthDays [aria-pressed=true] { background: #593d66; color: white }
+@media (max-width: 920px) {
+  .chapters { grid-template-columns: repeat(3,1fr) }
+  .cover { grid-template-columns: 1.4fr 1fr }
+  .journal-columns { grid-template-columns: 1fr 1.2fr }
+}
+@media (max-width: 720px) {
+  .campus-inner { flex-wrap: wrap; padding-top: 10px; gap: 5px }
+  .campus-inner nav { width: 100%; order: 3; gap: 0 }
+  .campus-inner nav a { padding: 8px 1px; font-size: 14px }
+  .campus-brand { font-size: 23px }
+  .journal-columns, .cover, .pair { grid-template-columns: 1fr }
+  .cover { margin-top: 14px; gap: 0 }
+  .cover > div { padding: 24px 24px 0 }
+  .cover img { max-width: 310px; margin: 0 auto }
+  .chapters { grid-template-columns: 1fr 1fr; gap: 9px }
+  .chapters a:last-child { grid-column: 1 / -1 }
+  #bars { grid-template-columns: repeat(6,1fr); gap: 14px 2px }
+  .record, .moment { gap: 8px; font-size: 14px }
+  .journal .paper-head { flex-wrap: wrap; gap: 5px }
+  .journal footer { font-size: 12px }
+}

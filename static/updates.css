@@ -1,0 +1,63 @@
+#updates, #updates button {
+  font: 14px/1.5 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #583a67;
+}
+#updates button {
+  padding: 8px 13px;
+  border: none;
+  border-radius: 8px;
+  background: #efe9f0;
+  cursor: pointer;
+}
+#updates button:disabled { opacity: .55; cursor: wait }
+#updates button:enabled:hover { filter: brightness(.95) }
+#updates #updateToggle {
+  position: relative;
+  padding: 5px 7px;
+  background: transparent;
+  font-weight: 500;
+}
+#updates #updateToggle:is([aria-expanded=true], :enabled:hover) { background: #efe9f0 }
+#updateToggle.unread:enabled::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #b04d29;
+}
+#updatePanel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: max(4%, (100% - 1190px) / 2);
+  width: min(320px, 92%);
+  max-height: calc(100vh - 140px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 18px;
+  background: #fffdf7;
+  border: 1px solid #ded8d1;
+  border-radius: 14px;
+  box-shadow: 0 8px 24px #392c461a;
+  color: #392c46;
+}
+.update-heading, .update-actions, #updatePanel label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.update-heading { justify-content: space-between }
+#updateTitle { font-size: 16px; flex: none }
+#updateVersion { color: #685f68; font-size: 13px }
+#updatePanel label { margin: 16px 0 8px; cursor: pointer }
+#updateAuto { margin: 0; width: 16px; height: 16px; accent-color: #583a67 }
+#updateStatus { color: #685f68; line-height: 1.65 }
+#updateStatus.failed { color: #85381f }
+.update-actions { flex-wrap: wrap; margin-top: 16px }
+.update-actions:has(#updateCheck[hidden]) { display: none }
+#updates #updateInstall { background: #583a67; color: white }
+@media (max-width: 720px) {
+  .campus-inner .year-actions { margin-inline-start: auto }
+}
