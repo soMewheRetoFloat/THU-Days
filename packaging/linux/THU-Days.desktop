@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=THU-Days
+Comment=Explore your year at Tsinghua University
+Comment[zh_CN]=查看清华校园年度总结
+Exec=THU-Days
+Icon=THU-Days
+Terminal=false
+Categories=Education;

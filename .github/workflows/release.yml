@@ -1,0 +1,109 @@
+name: Build and release THU-Days
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+    strategy:
+      matrix:
+        include:
+          - os: macos-15
+            asset: THU-Days.dmg
+          - os: windows-2022
+            asset: THU-Days.exe
+          - os: ubuntu-22.04
+            asset: THU-Days-linux-x86_64.AppImage
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Build and check macOS arm64
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          python -m venv .thu-days/venv
+          .thu-days/venv/bin/python -m pip install -r packaging/requirements-mac.txt
+          bash packaging/build-mac.sh
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: runner.os == 'Windows'
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Prepare Windows build tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python -m pip install packaging
+      - name: Build and check Windows x64
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python packaging/windows/build.py
+      - name: Check version, run tests and build Linux x86_64
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python -m pip install -r packaging/linux/requirements.txt
+          version=$(python -c 'from release_update import VERSION; print("v" + VERSION)')
+          [[ "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "$version" = "$GITHUB_REF_NAME"
+          fi
+          python -m unittest -v test_desktop test_pagination test_seats test_campus_imports test_release_update
+          python -m playwright install-deps chromium
+          sudo apt-get install -y xauth fonts-noto-cjk imagemagick desktop-file-utils fuse3
+          bash packaging/linux/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.os }}
+          path: dist/${{ matrix.asset }}
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    concurrency: publish-stable
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          merge-multiple: true
+          path: dist
+      - name: Publish verified tag and checksums
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag_commit=$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)
+          test "$tag_commit" = "$GITHUB_SHA"
+          previous=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
+          if [[ -n "$previous" ]]; then
+            printf '%s\n' "$previous" "$GITHUB_REF_NAME" | sort --version-sort --check --unique
+          fi
+          files=(THU-Days.dmg THU-Days.exe THU-Days-linux-x86_64.AppImage)
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
+            --title "THU-Days $GITHUB_REF_NAME" \
+            --notes "macOS（Apple 芯片）下载 .dmg，Windows x64 下载 .exe，Linux x86_64 下载 .AppImage 并允许作为程序运行。安装说明见仓库首页。" \
+            "${files[@]}" SHA256SUMS
