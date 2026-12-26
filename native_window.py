@@ -1,6 +1,5 @@
 import asyncio
 import concurrent.futures
-import faulthandler
 import importlib
 import json
 import os
@@ -77,10 +76,8 @@ class NativeServer(uvicorn.Server):
                 task = self.cleanup
                 should_destroy = False
         if task is not None:
-            print("[check] close_window scheduled tab.close", file=sys.stderr, flush=True)
-            task.add_done_callback(lambda future: (print("[check] tab.close done, calling window.destroy", file=sys.stderr, flush=True), self.window.destroy()))
+            task.add_done_callback(lambda future: self.window.destroy())
         elif should_destroy and self.window is not None and not self.window.events.closed.is_set():
-            print("[check] close_window direct window.destroy", file=sys.stderr, flush=True)
             self.window.destroy()
         return False
 
@@ -140,21 +137,15 @@ def wait_for(window, condition, seconds=15):
 
 
 def check_window(window, mode, packaged):
-    faulthandler.dump_traceback_later(45, exit=True)
-    print("[check] wait loaded", file=sys.stderr, flush=True)
     if not window.events.loaded.wait(20):
         raise RuntimeError("本机窗口未加载完成")
-    print("[check] loaded ok, wait generate", file=sys.stderr, flush=True)
     wait_for(window, "document.querySelector('#generate:not([hidden])') && "
                      "document.querySelector('#trust:not([hidden])')")
-    print("[check] generate ok, packaged=", packaged, file=sys.stderr, flush=True)
     if packaged:
         wait_for(window, "document.querySelector('#updates:not([hidden])') && "
                          f"document.querySelector('#updateVersion').textContent === '当前版本 {VERSION}'")
-        print("[check] updates visible, click toggle", file=sys.stderr, flush=True)
         window.run_js("document.querySelector('#updateToggle').click()")
         wait_for(window, "document.querySelector('#updatePanel:not([hidden]) #updateCheck:enabled')")
-        print("[check] panel open, close toggle", file=sys.stderr, flush=True)
         window.run_js("document.querySelector('#updateToggle').click()")
     if mode == "--check-auth":
         window.run_js("document.getElementById('generate').click()")
@@ -163,16 +154,12 @@ def check_window(window, mode, packaged):
                          "document.getElementById('progress').textContent.includes('完成验证')", 45)
         window.run_js("document.getElementById('cancelLogin').click()")
         wait_for(window, "document.getElementById('authBar').hidden && document.querySelector('#retry:not([hidden])')")
-    print("[check] goto courses", file=sys.stderr, flush=True)
     window.run_js("location.href='/?module=courses'")
     wait_for(window, "document.querySelector('#calendar:not([hidden])')")
-    print("[check] goto dining", file=sys.stderr, flush=True)
     window.run_js("location.href='/?module=dining'")
     wait_for(window, "document.querySelector('.example')")
-    print("[check] click example", file=sys.stderr, flush=True)
     window.run_js("document.querySelector('.example').click()")
     wait_for(window, "document.querySelector('#content:not([hidden])')")
-    print("[check] example content ok, done", file=sys.stderr, flush=True)
 
 
 def run_native(config, listener, *, check=None, verify=None, development=False):
