@@ -41,9 +41,12 @@ class DesktopTab:
     async def update(self, source, action):
         if self.updates is None or not self.local(source) or not isinstance(action, str):
             return {"error": "请在桌面应用中检查更新。"}
-        if action != "status" and (self.check or self.active or self.resetting):
+        if action not in ("status", "dismiss_notes") and (self.check or self.active or self.resetting):
             return {"error": "当前无法操作更新。"}
-        return self.updates.request(action)
+        result = self.updates.request(action)
+        if self.check and isinstance(result, dict) and "show_notes" in result:
+            result["show_notes"] = False
+        return result
 
     def source_url(self, source):
         if self.native:
@@ -101,7 +104,9 @@ class DesktopTab:
                     cdp = await self.context.new_cdp_session(self.page)
                     try:
                         for origin in {url for group in ORIGINS.values() for url in group} | {
-                            "https://id.tsinghua.edu.cn", "https://idp.tsinghua.edu.cn", "https://info.tsinghua.edu.cn"
+                            "https://id.tsinghua.edu.cn", "https://idp.tsinghua.edu.cn",
+                            "https://info.tsinghua.edu.cn", "https://oauth.tsinghua.edu.cn",
+                            "https://webvpn.tsinghua.edu.cn",
                         }:
                             await cdp.send("Storage.clearDataForOrigin", {"origin": origin, "storageTypes": "all"})
                         await cdp.send("Network.clearBrowserCache")

@@ -2,14 +2,44 @@ import asyncio
 import hashlib
 import json
 import os
+import webbrowser
 from contextlib import AsyncExitStack, asynccontextmanager
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
-from campus_http import CARD, DISCOVERY, LEARN, LOGIN, ORIGINS, SEATS, SPORTS, LoginRequired, origin
+from campus_http import (
+    CARD, DISCOVERY, LEARN, LOGIN, ORIGINS, SEATS, SPORTS, TSINGHUA_HOST, WEBVPN,
+    LoginRequired, _has_unsafe_path, is_oauth_auth_url, is_webvpn_portal_url, needs_webvpn, origin,
+)
 
 
 INFO = "https://info.tsinghua.edu.cn/f/info/gxfw_fg/common/index"
+INFO_HOST = urlsplit(INFO).hostname.lower()
+WEBVPN_PORTAL = WEBVPN + "/"
 AUTH = (LOGIN, "https://idp.tsinghua.edu.cn")
+AUTH_HELP = ("/f/recovery/", "/f/activation/", "/ui/activation/", "/f/register/", "/f/help/", "/res/")
+IN_APP_ORIGINS = {origin(INFO), *AUTH, *(site for sites in ORIGINS.values() for site in sites)}
+
+
+def external_auth_url(url, *, new_window=False, user_link=False):
+    if not url or any(ord(ch) <= 0x20 or ord(ch) == 0x7f for ch in url):
+        return None
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    host = parts.hostname
+    if (parts.scheme != "https" or not host or port not in (None, 443)
+            or parts.username is not None or parts.password is not None
+            or (host != "tsinghua.edu.cn" and not TSINGHUA_HOST.fullmatch(host))
+            or _has_unsafe_path(parts.path)):
+        return None
+    if new_window:
+        return url
+    path = unquote(parts.path).lower()
+    if f"https://{host}" in AUTH:
+        return url if path.startswith(AUTH_HELP) or path.endswith(".pdf") else None
+    return url if user_link else None
 
 
 def seat_callback(url):
@@ -98,6 +128,10 @@ READY = {
     "books": "localStorage.getItem('primoExploreJwt') && localStorage.getItem('userInfo') && "
              "document.body.innerText.includes('借阅历史')",
 }
+WEBVPN_READY = (
+    "!document.querySelector('input[type=password], form[action*=\"login\" i]') && "
+    r"/退出|注销|安全退出|我的收藏|校内|资源|常用/.test(document.body.innerText.replace(/\s/g,''))"
+)
 
 # 只检查登录方式是否可见，不读取账号、密码和验证码。
 ACCOUNT_FORM = r"""() => {
@@ -124,10 +158,12 @@ INTERACTION = r"""() => {
 }"""
 
 
-async def login_state(page, service, *, foreground, bound=False):
+async def login_state(page, service, *, foreground, bound=False, webvpn=False):
     dest = origin(INFO) if service == "info" else ORIGINS[service][0]
-    state = """({auth, dest, foreground}) => {
-        if (location.origin === dest && document.body && (""" + READY[service] + """)) return 'ready';
+    state = """({auth, dest, webvpn, useWebvpn, foreground}) => {
+        const atWebvpn = useWebvpn && location.origin === webvpn && location.pathname === '/';
+        const atDest = atWebvpn || location.origin === dest;
+        if (atDest && document.body && (atWebvpn ? (""" + WEBVPN_READY + """) : (""" + READY[service] + """))) return 'ready';
         if (!auth.includes(location.origin)) return false;
         if (foreground && !(""" + SELECT_LOGIN + """)()) return false;
         if (!(""" + INTERACTION + """)()) {
@@ -139,7 +175,9 @@ async def login_state(page, service, *, foreground, bound=False):
         return (""" + ACCOUNT_FORM + """)() ? 'account' : 'prompt';
     }"""
     check = await page.wait_for_function(
-        state, arg={"auth": list(AUTH), "dest": dest, "foreground": foreground}, polling=150, timeout=45000)
+        state, arg={"auth": list(AUTH), "dest": dest, "webvpn": WEBVPN,
+                    "useWebvpn": service == "info" and bool(webvpn),
+                    "foreground": foreground}, polling=150, timeout=45000)
     result = await check.json_value()
     if result == "account":
         if bound:
@@ -165,17 +203,99 @@ async def _clear_rejected_token(page, service, headers, rejected):
     return True
 
 
+def _is_loopback_http(url):
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    return (parts.scheme == "http" and parts.hostname == "127.0.0.1"
+            and parts.username is None and parts.password is None and port is not None)
+
+
+@asynccontextmanager
+async def _route_auth_links(page, *, open_external=webbrowser.open_new_tab):
+    from playwright.async_api import Error as PlaywrightError
+
+    context = page.context
+    popups = set()
+
+    async def navigate(route):
+        request = route.request
+        try:
+            frame = request.frame
+        except PlaywrightError:
+            frame = None
+        if frame is None:
+            if (request.is_navigation_request() and origin(page.url) in AUTH
+                    and not _is_loopback_http(request.url)):
+                # 使用 blockedbyclient 让新标签页立即完成初始化并触发 popup 事件关闭空白页。
+                await route.abort("blockedbyclient")
+                if request.method == "GET":
+                    target = external_auth_url(request.url, new_window=True)
+                    if target:
+                        await asyncio.to_thread(open_external, target)
+                return
+            await route.continue_()
+            return
+        if frame.page in popups:
+            await route.abort("aborted")
+            if request.method == "GET" and request.is_navigation_request() and origin(page.url) in AUTH:
+                target = external_auth_url(request.url, new_window=True)
+                if target:
+                    await asyncio.to_thread(open_external, target)
+            return
+        if (frame == page.main_frame and request.method == "GET"
+                and request.is_navigation_request() and origin(page.url) in AUTH):
+            user_link = request.redirected_from is None and origin(request.url) not in IN_APP_ORIGINS
+            target = external_auth_url(request.url, user_link=user_link)
+            if target:
+                await route.abort("aborted")
+                await asyncio.to_thread(open_external, target)
+                return
+        await route.continue_()
+
+    async def popup(window):
+        if origin(page.url) not in AUTH:
+            return
+        popups.add(window)
+        try:
+            if not window.is_closed():
+                await window.close()
+        except PlaywrightError:
+            pass
+        finally:
+            popups.discard(window)
+
+    await context.route("**/*", navigate)
+    page.on("popup", popup)
+    try:
+        yield
+    finally:
+        page.remove_listener("popup", popup)
+        try:
+            await context.unroute("**/*", navigate)
+        except PlaywrightError:
+            pass
+
+
 @asynccontextmanager
 async def interactive_login(context, cookies, url, service, on_prompt, *, bound=False, rejected=None):
-    if url != INFO and origin(url) not in AUTH:
+    info_entry = service == "info" and (
+        url == INFO or is_oauth_auth_url(url) or is_webvpn_portal_url(url)
+    )
+    if not info_entry and origin(url) not in AUTH:
         raise LoginRequired("学校认证入口已变化，请重新登录。")
     shown = False
     pending_rejected = rejected
+    use_webvpn = await needs_webvpn(INFO, INFO_HOST) if service == "info" else False
+    entry = WEBVPN_PORTAL if (service == "info" and use_webvpn and url == INFO) else url
     try:
-        async with login_window(context, cookies, background=False) as page:
-            await page.goto(url, wait_until="domcontentloaded")
+        async with login_window(context, cookies, background=False) as page, _route_auth_links(page):
+            await page.goto(entry, wait_until="domcontentloaded")
             while True:
-                while await login_state(page, service, foreground=True, bound=bound) == "prompt":
+                while await login_state(page, service, foreground=True, bound=bound,
+                                        webvpn=use_webvpn) == "prompt":
                     if not shown:
                         await page.bring_to_front()
                         await on_prompt(True)

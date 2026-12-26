@@ -38,6 +38,8 @@
             <div class="update-actions">
               <button id="updateCheck" type="button" disabled>检查更新</button>
               <button id="updateInstall" type="button" hidden>下载并更新</button>
+              <button id="updatePreviewNotes" type="button" hidden>新版说明</button>
+              <button id="updateNotes" type="button">更新日志</button>
             </div>
           </section>
         </div>
@@ -45,3 +47,30 @@
     {% endif %}
   </div>
 </div>
+{% if not (example is defined and example) %}
+<dialog id="changelogModal" class="changelog-modal" aria-labelledby="changelogHeading" data-version="{{ app_version }}">
+  <div class="changelog-sheet">
+    <div class="changelog-head">
+      <div>
+        <span id="changelogEyebrow" class="changelog-eyebrow"></span>
+        <h2 id="changelogHeading"></h2>
+        <p id="changelogDate" class="changelog-date"></p>
+      </div>
+      <button type="button" id="changelogClose" class="changelog-close" aria-label="关闭更新日志">×</button>
+    </div>
+    <p id="changelogSummary" class="changelog-summary"></p>
+    <div id="changelogBody" class="changelog-body"></div>
+    <details id="changelogHistory" class="changelog-history" hidden>
+      <summary>往期版本</summary>
+      <div id="changelogHistoryList" class="changelog-history-list"></div>
+    </details>
+    <div class="changelog-foot">
+      <span id="changelogMeta" class="changelog-meta"></span>
+      <div class="changelog-foot-actions">
+        <button type="button" id="changelogInstall" class="changelog-primary" hidden>下载并更新</button>
+        <button type="button" id="changelogDone" class="changelog-primary">知道了</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+{% endif %}

@@ -8,13 +8,16 @@
 
 - **认证域名**（`school_auth.AUTH`）：`https://id.tsinghua.edu.cn`、`https://idp.tsinghua.edu.cn`。
 - **首登入口**（`school_auth.INFO`）：`https://info.tsinghua.edu.cn/f/info/gxfw_fg/common/index`。
+- **校外动态 WebVPN 机制**：校外访问 `info.tsinghua.edu.cn` 与 `zhjw.cic.tsinghua.edu.cn` 时，校方负载均衡会通过 `https://oauth.tsinghua.edu.cn/lb-auth/lbredirect?scheme=https&host=<校内主机>&port=443&...` 动态返回当前 `https://webvpn.tsinghua.edu.cn/https/<hex>/...` 代理路径。应用不固定写入密文前缀：
+  - 首登（`info` 阶段）由 [campus_http.py](../campus_http.py) 的 `needs_webvpn()` 探测是否处于校外网络；处于校外时，三端直接通过 `https://webvpn.tsinghua.edu.cn/` 完成一次清华统一认证，同时取得 `id.tsinghua.edu.cn` 与 `webvpn.tsinghua.edu.cn` 会话，由只读 `NavigationPolicy`（[embedded_auth.py](../embedded_auth.py)）与 `interactive_login()`（[school_auth.py](../school_auth.py)）仅在该阶段放行 WebVPN 门户与 OAuth 回调。
+  - 教务日历查询（`courses` 阶段）在 `zhjw.cic.tsinghua.edu.cn` 返回 `lbredirect` 时，由 `resolve_lbredirect_prefix()`（[campus_http.py](../campus_http.py)）向校方实时探测当次教务代理前缀并登记至当前客户端白名单后完成查询（[campus_calendar.py](../campus_calendar.py)）。
 - **业务域名白名单**（`campus_http.ORIGINS`）：
 
 | 栏目键 | 业务系统 | 允许域名（`ORIGINS`） | 凭证类型 |
 | --- | --- | --- | --- |
 | `dining` | 校园卡 | `https://card.tsinghua.edu.cn` | `servicehall` Cookie |
 | `library` | 图书馆座位 | `https://seat.lib.tsinghua.edu.cn` | 会话 Cookie |
-| `courses` | 网络学堂 + 教务 | `https://learn.tsinghua.edu.cn`、`https://zhjw.cic.tsinghua.edu.cn` | 会话 Cookie + 动态 `_csrf` 换取教务 `ticket` |
+| `courses` | 网络学堂 + 教务（含校外动态 WebVPN） | `https://learn.tsinghua.edu.cn`、`https://zhjw.cic.tsinghua.edu.cn`、`https://oauth.tsinghua.edu.cn`（仅限 `zhjw` 的 `lbredirect`）、`https://webvpn.tsinghua.edu.cn`（仅限动态登记的教务前缀） | 会话 Cookie + 动态 `_csrf` 换取教务 `ticket` + 校外 WebVPN 会话 Cookie |
 | `sports` | 体育场馆 | `https://www.sports.tsinghua.edu.cn` | `localStorage['token']`（JSON 字符串，放入请求头 `token`） |
 | `books` | 我的图书馆 | `https://discover.lib.tsinghua.edu.cn` | `localStorage['primoExploreJwt']`（请求头 `PrimoAuthorization: Bearer ...`）+ `userInfo.accountid` |
 
@@ -32,7 +35,9 @@
 - **接口**：
   - `POST /login/getUserInfoFromToken`：确认 `success === True`、`logintype == "1"` 及合法学工号 `loginuser`。
   - `POST /business/querySelfTradeList`：按 `pageSize = 100`、`pageNumber` 从 `0` 递增、`currPage = pageNumber + 1`、`tradetype = -1` 翻页；响应 `data` 字段前 16 字符为 AES-128-ECB 密钥，后续为 Base64 密文。
-- **统计口径**：保留 `txname in (None, "", "持卡人消费")`、商户非空且不属于 `{"未知档口", "未知商户", "位置商户"}`、非 `淋浴`、正整数分金额；商户名按第一个 `_` 分为食堂与档口。
+- **统计口径**：保留 `txname in (None, "", "持卡人消费")`、商户非空且不属于 `{"未知档口", "未知商户", "位置商户"}`、正整数分金额；在一次拉取的校园卡流水中互斥归类为食堂消费与宿舍消费（`report["dorm"]`）：
+  - **宿舍消费**：按 `洗澡淋浴`（`淋浴`/`洗浴`/`浴室`/`洗澡`）、`接水饮水`（`国铁科林` BOT 饮水、`直饮水`/`开水`/`饮水机`/`打水`/`水控`/`水房`/`饮水`，排除 `冷饮`、`开水白菜` 等餐饮名）、`洗衣烘干`（`洗衣`/`烘干`/`洗烘`/`脱水`/`吹风`）、`宿舍其他`（学生公寓/宿舍楼内非餐饮零售设施）归组，保留时间分布与月度统计。
+  - **食堂消费**：排除上述宿舍消费后的其余校园卡消费，商户名按第一个 `_` 分为食堂与档口。
 - **分页与失效校验**：
   - HTTP 200 返回 HTML 登录页时由 `_json()` 转入 `check_login_page()` 抛出 `LoginRequired`，保证驱逐失效客户端。
   - 逐页核对 `total` 非负且翻页期间不变、本页条数等于 `min(100, expected - len(all_records))`。
@@ -49,8 +54,8 @@
 ### 3. 课程安排（[campus_calendar.py](../campus_calendar.py)）
 - **接口**：
   1. `GET https://learn.tsinghua.edu.cn/f/wlxt/index/course/student/` 提取内联脚本中的 `XSLB`（`本科生` → `bks_jxrl_all`，`研究生` → `yjs_jxrl_all`）与 `_csrf`。
-  2. `POST /b/wlxt/common/auth/gnt`（`appId=ALL_ZHJW`）换取教务登录 `ticket`，访问 `https://zhjw.cic.tsinghua.edu.cn/j_acegi_login.do` 建立教务会话。
-  3. 以 29 天（含起止两日）为窗口分段请求 `/jxmh_out.do`，每段分别查询常规日程与校历调课（`sjtzb=true`）。
+  2. `POST /b/wlxt/common/auth/gnt`（`appId=ALL_ZHJW`）换取教务登录 `ticket`，访问 `https://zhjw.cic.tsinghua.edu.cn/j_acegi_login.do` 建立教务会话；若校外返回 `307` 跳转至 `oauth.tsinghua.edu.cn/lb-auth/lbredirect`，跟随取得当次教务 WebVPN 代理前缀并登记到客户端白名单后完成教务登录。
+  3. 以 29 天（含起止两日）为窗口分段请求 `<registrar_base>/jxmh_out.do`，每段分别查询常规日程与校历调课（`sjtzb=true`）。
 - **解析约束**：严禁执行 JSONP 脚本，仅用正则精确剥离 `thuDaysCalendar(...)` 后 `json.loads`；跳过 `fl == "个人日历"`；常规日程强制校验日期位于当前请求区间内，调课按目标年份筛选并全局去重。
 
 ### 4. 体育场馆预约（[campus_sports.py](../campus_sports.py)）

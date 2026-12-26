@@ -2,10 +2,18 @@ import asyncio
 import hashlib
 import json
 import sys
+import threading
 from urllib.parse import urlencode, urlsplit
 
-from campus_http import CARD, DISCOVERY, LEARN, SEATS, SPORTS, LoginRequired, ServiceError, origin
-from school_auth import ACCOUNT_FORM, AUTH, INFO, INTERACTION, LABELS, NEW_ACCOUNT, READY, SELECT_LOGIN
+from campus_http import (
+    CARD, DISCOVERY, LEARN, SEATS, SPORTS, WEBVPN,
+    LoginRequired, ServiceError, is_oauth_auth_url, is_webvpn_portal_url,
+    needs_webvpn, origin,
+)
+from school_auth import (
+    ACCOUNT_FORM, AUTH, INFO, INTERACTION, LABELS, NEW_ACCOUNT, READY,
+    SELECT_LOGIN, WEBVPN_PORTAL, WEBVPN_READY,
+)
 
 
 ENTRIES = {
@@ -17,17 +25,45 @@ ENTRIES = {
     "books": DISCOVERY + "/ulink/hs/redirect/zh",
 }
 SITES = {origin(address) for address in ENTRIES.values()} | set(AUTH)
+INFO_HOST = urlsplit(INFO).hostname.lower()
 
 
 def allowed(url):
     return url == "about:blank" or origin(url) in SITES
 
 
-def login_script(service):
+class NavigationPolicy:
+    # 仅在校外首次登录（info 阶段）启用 WebVPN 门户与 OAuth 回调白名单，其余阶段关闭。
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._webvpn_enabled = False
+
+    @property
+    def webvpn_enabled(self):
+        with self._lock:
+            return self._webvpn_enabled
+
+    def configure(self, service, *, webvpn=False):
+        with self._lock:
+            self._webvpn_enabled = service == "info" and bool(webvpn)
+
+    def __call__(self, url):
+        if allowed(url):
+            return True
+        with self._lock:
+            if not self._webvpn_enabled:
+                return False
+            return is_oauth_auth_url(url) or is_webvpn_portal_url(url)
+
+
+def login_script(service, *, webvpn=False):
     # 只在对应学校站点判断登录状态。登录表单和二次验证始终由本人操作。
-    settings = json.dumps({"service": service, "dest": origin(ENTRIES[service]), "auth": AUTH})
+    settings = json.dumps({
+        "service": service, "dest": origin(ENTRIES[service]), "auth": AUTH,
+        "webvpn": WEBVPN, "useWebvpn": bool(webvpn),
+    })
     return """(() => {
-        const {service, dest, auth} = """ + settings + """;
+        const {service, dest, auth, webvpn, useWebvpn} = """ + settings + """;
         if (!document.body || document.readyState === 'loading') return null;
         if (auth.includes(location.origin)) {
             if (!(""" + SELECT_LOGIN + """)()) return null;
@@ -39,8 +75,11 @@ def login_script(service):
             return {state:performance.now() - window.thuPromptSince >= (service==='info' ? 350 : 1500)
                 ? 'prompt' : 'redirect', host:location.hostname, accountForm:(""" + ACCOUNT_FORM + """)()};
         }
-        if (location.origin !== dest) return {state:'away'};
-        if (""" + READY[service] + """) {
+        const atWebvpn = service === 'info' && useWebvpn && location.origin === webvpn && location.pathname === '/';
+        const atDest = atWebvpn || location.origin === dest;
+        if (!atDest) return {state:'away'};
+        const ready = atWebvpn ? (""" + WEBVPN_READY + """) : (""" + READY[service] + """);
+        if (ready) {
             const grant = {state:'ready', agent:navigator.userAgent};
             if (service === 'sports') grant.token = JSON.parse(localStorage.getItem('token'));
             if (service === 'books') {
@@ -84,10 +123,16 @@ class EmbeddedLogin:
     def __init__(self, native):
         self.native = native
         self.view = None
+        self.policy = NavigationPolicy()
         self.host = ""
         self.step = None
         self.signed_in = False
+        self.webvpn_refresh = False
         self.rejected = {}
+
+    def invalidate_webvpn(self):
+        self.signed_in = False
+        self.webvpn_refresh = True
 
     def invalidate(self, service, headers):
         if service == "sports":
@@ -108,7 +153,8 @@ class EmbeddedLogin:
             from embedded_windows import LoginView
         else:
             raise ServiceError("当前系统不支持此认证控件。")
-        view = LoginView(self.native.window, allowed, persistent=self.native.development, forgetting=forgetting)
+        self.policy = NavigationPolicy()
+        view = LoginView(self.native.window, self.policy, persistent=self.native.development, forgetting=forgetting)
         await view.start()
         self.view = view
 
@@ -137,16 +183,20 @@ class EmbeddedLogin:
     async def authenticate(self, service, *, bound):
         self.step = service
         label = LABELS[service]
-        script = login_script(service)
+        use_webvpn = await needs_webvpn(INFO, INFO_HOST) if service == "info" else False
+        if self.native.stopping.is_set():
+            raise asyncio.CancelledError
         loop = asyncio.get_running_loop()
         deadline = loop.time() + 45
-        await self.view.navigate(ENTRIES[service])
+        self.policy.configure(service, webvpn=use_webvpn)
+        entry = WEBVPN_PORTAL if (service == "info" and use_webvpn) else ENTRIES[service]
+        await self.view.navigate(entry)
         while True:
             if self.native.stopping.is_set():
                 raise asyncio.CancelledError
             if self.host and not self.view.presented:
                 await self.hide()
-            result = await self.view.evaluate(script)
+            result = await self.view.evaluate(login_script(service, webvpn=use_webvpn))
             if result:
                 state = result["state"]
                 if state == "prompt" or (self.host and state == "redirect"):
@@ -174,8 +224,13 @@ class EmbeddedLogin:
                         await self.view.navigate(ENTRIES[service])
                         continue
                     cookies = await self.view.cookies()
-                    if service != "dining" or any(c["name"] == "servicehall" and c["value"]
-                            and c["domain"].lstrip(".") == urlsplit(CARD).hostname for c in cookies):
+                    has_webvpn = (not use_webvpn or any(
+                        c["value"] and c["domain"].lstrip(".").lower() == "webvpn.tsinghua.edu.cn"
+                        for c in cookies))
+                    has_card = (service != "dining" or any(
+                        c["name"] == "servicehall" and c["value"]
+                        and c["domain"].lstrip(".") == urlsplit(CARD).hostname for c in cookies))
+                    if has_webvpn and has_card:
                         return result, cookies
             if loop.time() >= deadline:
                 raise LoginRequired(f"{label}授权超时，请检查校园网后重试。")
@@ -187,8 +242,11 @@ class EmbeddedLogin:
         try:
             await self.start()
             if not self.signed_in:
+                if self.webvpn_refresh:
+                    await self.view.clear_cookies(("webvpn.tsinghua.edu.cn", "oauth.tsinghua.edu.cn"))
                 await self.authenticate("info", bound=bound)
                 self.signed_in = True
+                self.webvpn_refresh = False
             if service == "info":
                 return
             grant, cookies = await self.authenticate(service, bound=bound)
@@ -198,10 +256,13 @@ class EmbeddedLogin:
             return headers, account, cookies, grant["agent"]
         finally:
             self.step = None
-            await self.hide()
-            # 停止学校页面的脚本，应用内继续复用学校授权的会话。
-            if self.view is not None and not self.native.stopping.is_set():
-                await self.view.navigate("about:blank")
+            try:
+                await self.hide()
+                # 停止学校页面的脚本，应用内继续复用学校授权的会话。
+                if self.view is not None and not self.native.stopping.is_set():
+                    await self.view.navigate("about:blank")
+            finally:
+                self.policy.configure(None)
 
     async def close(self, *, forget=False):
         try:
@@ -212,7 +273,9 @@ class EmbeddedLogin:
                 await self.view.close(forget=forget)
         finally:
             self.view = None
+            self.policy = NavigationPolicy()
             self.signed_in = False
+            self.webvpn_refresh = False
             self.rejected.clear()
             self.host = ""
             self.step = None

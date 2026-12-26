@@ -15,12 +15,14 @@ from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlencode
 from campus_http import CARD as CAMPUS_CARD_ORIGIN
+from release_update import VERSION
 
 app = FastAPI(title="THU-Days · 清华园里的一年")
 
 BASE_DIR = Path(__file__).resolve().parent
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+templates.env.globals["app_version"] = VERSION
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 JOURNALS = {"courses": "课程", "sports": "运动", "books": "借阅"}
 
@@ -206,19 +208,59 @@ async def analyze_with_service_code(idserial, servicehall, start_date, end_date)
     return analyze_records(records, start_date, end_date)
 
 
-def _dining_purchase(record):
+DORM_SHOWER_RE = re.compile(r"淋浴|洗浴|浴室|洗澡")
+DORM_WATER_RE = re.compile(r"国铁科林|开水器|开水房|打水|水控|水房|饮水")
+DORM_BOILER_RE = re.compile(r"开水(?:机|器|房|炉|间|费|卡|站)?$")
+DORM_LAUNDRY_RE = re.compile(r"洗衣|烘干|洗烘|脱水|吹风")
+DORM_BUILDING_RE = re.compile(r"公寓|宿舍|学生楼|(?:紫荆|南区|西区|北馆|东区)\d+号楼")
+DORM_NON_FACILITY_RE = re.compile(r"食堂|餐厅|超市|便利店|小卖部|咖啡|面包|水果|餐饮|大伙|风味|理发|文印|打印|药房|书店")
+
+
+def _card_purchase(record):
     merchant = (record.get("mername") or "").strip()
     if record.get("txname") not in (None, "", "持卡人消费") or not merchant:
         return None
     if merchant in {"未知档口", "未知商户", "位置商户"}:
         return None
-    hall, _, stall = merchant.partition("_")
     cents = record.get("txamt")
     if isinstance(cents, bool) or not isinstance(cents, (int, float)) or cents <= 0 or not float(cents).is_integer():
         return None
-    if stall.strip() == "淋浴" or merchant == "淋浴":
+    hall, _, stall = merchant.partition("_")
+    return merchant, hall.strip(), stall.strip(), int(cents)
+
+
+def _dorm_category(merchant, hall, stall):
+    if DORM_SHOWER_RE.search(merchant):
+        return "洗澡淋浴"
+    if DORM_WATER_RE.search(merchant) or DORM_BOILER_RE.search(stall or merchant):
+        return "接水饮水"
+    if DORM_LAUNDRY_RE.search(merchant):
+        return "洗衣烘干"
+    if DORM_BUILDING_RE.search(hall or merchant) and not DORM_NON_FACILITY_RE.search(merchant):
+        return "宿舍其他"
+    return None
+
+
+def _dorm_purchase(record):
+    parsed = _card_purchase(record)
+    if parsed is None:
         return None
-    return merchant, hall.strip() or "未标明食堂", stall.strip() or "未细分档口", int(cents)
+    merchant, hall, stall, cents = parsed
+    category = _dorm_category(merchant, hall, stall)
+    if category is None:
+        return None
+    item_name = f"{hall} · {stall}" if (hall and stall) else merchant
+    return merchant, category, item_name, cents
+
+
+def _dining_purchase(record):
+    parsed = _card_purchase(record)
+    if parsed is None:
+        return None
+    merchant, hall, stall, cents = parsed
+    if _dorm_category(merchant, hall, stall) is not None:
+        return None
+    return merchant, hall or "未标明食堂", stall or "未细分档口", cents
 
 
 def _parse_txdate(txdate):
@@ -308,17 +350,16 @@ def analyze_monthly_stall_trends(records):
 
     return monthly_trends
 
-def dining_report(records, start_date, end_date):
-    """Group positive card purchases by the restaurant and stall in the merchant name."""
+def _aggregate_ledger(records, start_date, end_date, parse_fn):
     vendors = {}
     time_slots = {}
     monthly = {}
     for row in records:
-        parsed = _dining_purchase(row)
+        parsed = parse_fn(row)
         if parsed is None:
             continue
-        _, hall, stall, cents = parsed
-        item = vendors.setdefault(hall, {}).setdefault(stall, {"name": stall, "amount": 0, "count": 0})
+        _, group_name, item_name, cents = parsed
+        item = vendors.setdefault(group_name, {}).setdefault(item_name, {"name": item_name, "amount": 0, "count": 0})
         item["amount"] += cents
         item["count"] += 1
         try:
@@ -332,8 +373,7 @@ def dining_report(records, start_date, end_date):
         key = day.isoformat()
         if hour is not None:
             key += "T" + hour
-        # A date without an hour contributes to day/month totals only.
-        slot = time_slots.setdefault(hall, {}).setdefault(key, [0, 0])
+        slot = time_slots.setdefault(group_name, {}).setdefault(key, [0, 0])
         slot[0] += 1
         slot[1] += cents
 
@@ -346,6 +386,17 @@ def dining_report(records, start_date, end_date):
     groups.sort(key=lambda group: (-group["amount"], group["name"]))
     return {"start": start_date, "end": end_date, "groups": groups, "monthly": dict(sorted(monthly.items())),
             "total": sum(g["amount"] for g in groups), "count": sum(g["count"] for g in groups)}
+
+
+def dorm_report(records, start_date, end_date):
+    return _aggregate_ledger(records, start_date, end_date, _dorm_purchase)
+
+
+def dining_report(records, start_date, end_date):
+    """Group positive card purchases by dining hall/stall and attach dorm spending."""
+    dining = _aggregate_ledger(records, start_date, end_date, _dining_purchase)
+    dining["dorm"] = dorm_report(records, start_date, end_date)
+    return dining
 
 
 def analyze_records(records, start_date, end_date) -> Dict:
@@ -383,6 +434,7 @@ def analyze_records(records, start_date, end_date) -> Dict:
 
         # 分析月度档口数据
         monthly_trends = analyze_monthly_stall_trends(records)
+        report = dining_report(records, start_date, end_date)
 
         return {
             "success": True,
@@ -392,7 +444,8 @@ def analyze_records(records, start_date, end_date) -> Dict:
             "average": avg_amount,
             "start_date": start_date,
             "end_date": end_date,
-            "report": dining_report(records, start_date, end_date),
+            "report": report,
+            "dorm": report["dorm"],
             "monthly_trends": monthly_trends
         }
 

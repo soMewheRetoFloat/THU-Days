@@ -56,8 +56,231 @@
 #updateStatus { color: #685f68; line-height: 1.65 }
 #updateStatus.failed { color: #85381f }
 .update-actions { flex-wrap: wrap; margin-top: 16px }
-.update-actions:has(#updateCheck[hidden]) { display: none }
 #updates #updateInstall { background: #583a67; color: white }
+.footer-links {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.footer-notes {
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.footer-notes:hover { color: #583a67 }
+.changelog-modal {
+  padding: 0;
+  border: 1px solid #ded8d1;
+  border-radius: 18px;
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(82vh, 680px);
+  background: #fffdf7;
+  color: #24332b;
+  box-shadow: 0 24px 64px #221a2a38;
+  overflow: hidden;
+  font: 14px/1.6 system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.changelog-modal::backdrop {
+  background: rgba(34, 26, 42, 0.42);
+  backdrop-filter: blur(3px);
+}
+.changelog-sheet {
+  display: flex;
+  flex-direction: column;
+  max-height: min(82vh, 680px);
+  padding: 24px 26px 20px;
+}
+.changelog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+.changelog-eyebrow {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: #efe9f0;
+  color: #583a67;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.changelog-modal h2 {
+  margin: 10px 0 0;
+  font: 700 22px/1.3 var(--serif, "Songti SC", "STSong", Georgia, serif);
+  color: #24332b;
+  letter-spacing: -0.02em;
+}
+.changelog-date {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #685f68;
+}
+.changelog-close {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #685f68;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.changelog-close:hover {
+  background: #efe9f0;
+  color: #583a67;
+}
+.changelog-summary {
+  margin: 14px 0 0;
+  color: #46534b;
+  font-size: 14px;
+}
+.changelog-body {
+  margin-top: 16px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding-right: 4px;
+}
+.changelog-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.changelog-item {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f7f4ec;
+  border: 1px solid #ebe5d8;
+}
+.changelog-kind {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.6;
+  background: #e6efdd;
+  color: #284e3a;
+}
+.changelog-kind[data-kind="改进"] {
+  background: #efe9f0;
+  color: #583a67;
+}
+.changelog-kind[data-kind="修复"] {
+  background: #f5e6dc;
+  color: #8a3f22;
+}
+.changelog-plain {
+  display: grid;
+  gap: 8px;
+  color: #36453c;
+}
+.changelog-plain h3 {
+  margin: 4px 0 0;
+  font-size: 15px;
+  color: #24332b;
+}
+.changelog-plain p, .changelog-plain li {
+  margin: 0;
+}
+.changelog-plain ul {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+}
+.changelog-history {
+  margin-top: 14px;
+  border-top: 1px solid #e7e1d6;
+  padding-top: 12px;
+}
+.changelog-history summary {
+  font-size: 13px;
+  font-weight: 600;
+  color: #583a67;
+  cursor: pointer;
+}
+.changelog-history-list {
+  margin-top: 10px;
+  max-height: 170px;
+  overflow-y: auto;
+  display: grid;
+  gap: 12px;
+  padding-right: 4px;
+}
+.changelog-past-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+.changelog-past-head strong { color: #24332b }
+.changelog-past-head span { color: #685f68; font-size: 12px }
+.changelog-past ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: #46534b;
+  font-size: 13px;
+  display: grid;
+  gap: 4px;
+}
+.changelog-foot {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid #e7e1d6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.changelog-meta {
+  font-size: 12px;
+  color: #685f68;
+}
+.changelog-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.changelog-primary {
+  padding: 8px 18px;
+  border: none;
+  border-radius: 9px;
+  background: #583a67;
+  color: white;
+  font-weight: 600;
+  cursor: pointer;
+}
+.changelog-primary:hover { filter: brightness(.95) }
+.changelog-secondary {
+  padding: 8px 14px;
+  border: none;
+  border-radius: 9px;
+  background: #efe9f0;
+  color: #583a67;
+  font-weight: 500;
+  cursor: pointer;
+}
+.changelog-secondary:hover { filter: brightness(.95) }
 @media (max-width: 720px) {
   .campus-inner .year-actions { margin-inline-start: auto }
+  .changelog-sheet { padding: 20px 18px 16px }
+  .changelog-foot { flex-wrap: wrap }
 }

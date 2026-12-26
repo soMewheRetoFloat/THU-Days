@@ -23,13 +23,16 @@ class CampusSession:
         self.account = None
         # 即使最后一个业务会话过期，窗口仍可能保留该账号的报告。
         self.bound = False
+        self.webvpn_refresh = False
         self.rejected = {}
         self.login = EmbeddedLogin(native) if native is not None else None
 
     def remember_sso(self, cookies):
-        # 同一个应用窗口中可复用学校签发的统一认证会话，各项业务会话单独保管。
-        self.cookies = [c for c in cookies if c["domain"].lstrip(".") in
-                        {"id.tsinghua.edu.cn", "idp.tsinghua.edu.cn", "tsinghua.edu.cn"}]
+        # 同一个应用窗口中可复用学校签发的统一认证与 WebVPN 会话，各项业务会话单独保管。
+        self.cookies = [c for c in cookies if c["domain"].lstrip(".").lower() in {
+            "id.tsinghua.edu.cn", "idp.tsinghua.edu.cn", "tsinghua.edu.cn",
+            "webvpn.tsinghua.edu.cn", "oauth.tsinghua.edu.cn",
+        }]
 
     async def authorize(self, service, context, on_prompt):
         if service in self.clients:
@@ -52,9 +55,17 @@ class CampusSession:
 
         step = "info"
         try:
-            if not self.cookies:
-                async with interactive_login(context, [], INFO, "info", on_prompt, bound=self.bound) as login:
+            if not self.cookies or self.webvpn_refresh:
+                if self.webvpn_refresh and context is not None:
+                    for domain in (
+                        "webvpn.tsinghua.edu.cn", ".webvpn.tsinghua.edu.cn",
+                        "oauth.tsinghua.edu.cn", ".oauth.tsinghua.edu.cn",
+                    ):
+                        await context.clear_cookies(domain=domain)
+                seed_cookies = list(self.cookies) if self.webvpn_refresh else []
+                async with interactive_login(context, seed_cookies, INFO, "info", on_prompt, bound=self.bound) as login:
                     self.remember_sso(await login.context.cookies())
+                self.webvpn_refresh = False
                 if not self.cookies:
                     raise LoginRequired("未能取得清华统一登录会话，请重试。")
             if service == "info":
@@ -77,10 +88,17 @@ class CampusSession:
             return None
         try:
             return await campus_api.query(service, self.clients[service], self.account, start, end)
-        except LoginRequired:
+        except LoginRequired as error:
             expired = self.clients.pop(service)
             if service == "books":
                 self.account = None
+            if error.webvpn:
+                if self.login is not None:
+                    self.login.invalidate_webvpn()
+                else:
+                    self.cookies = [c for c in self.cookies
+                                    if c["domain"].lstrip(".").lower() not in {"webvpn.tsinghua.edu.cn", "oauth.tsinghua.edu.cn"}]
+                    self.webvpn_refresh = True
             if self.login is not None:
                 self.login.invalidate(service, expired.headers)
             else:
@@ -101,6 +119,7 @@ class CampusSession:
             self.cookies.clear()
             self.account = None
             self.bound = False
+            self.webvpn_refresh = False
             self.rejected.clear()
             while self.clients:
                 _, client = self.clients.popitem()

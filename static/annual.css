@@ -40,7 +40,6 @@ html.auth-open {
   text-decoration: underline;
   text-underline-offset: 4px;
 }
-.cover-actions .look-back { margin-top: 14px }
 .sources .school-link { display: block; margin-top: 10px }
 .journal .account-hint { font-size: 13px; max-width: 34em; margin: 16px 0 0 }
 #annual { scroll-margin-top: 115px; margin-bottom: 18px }

@@ -129,9 +129,14 @@ class ReportCheck:
                     || (!data.rows?.some(row => !Array.isArray(row) && !row.auto) && data.onlineCount !== count)
                     || (module === 'sports'
                         ? !chapters[i].parentElement.textContent.includes(count + ' 条已结束预约')
-                        : Number.parseInt(chapters[i].textContent) !== count)) return -1;
+                        : Number.parseInt(chapters[i].dataset.count ?? chapters[i].textContent) !== count)) return -1;
                 const valid = module === 'dining'
-                    ? data.groups.reduce((sum,h) => sum + h.count, 0) === count
+                    ? Boolean(data.dorm)
+                        && data.dorm.start === data.start && data.dorm.end === data.end
+                        && data.dorm.groups.reduce((sum, g) => sum + g.count, 0) === data.dorm.count
+                        && data.dorm.groups.reduce((sum, g) => sum + g.amount, 0) === data.dorm.total
+                        && data.dorm.groups.every(g => Object.keys(g.time_slots).every(d => d.startsWith(year + '-')))
+                        && data.groups.reduce((sum,h) => sum + h.count, 0) === count
                         && data.groups.reduce((sum,h) => sum + h.amount, 0) === data.total
                         && data.groups.every(h => Object.keys(h.time_slots).every(d => d.startsWith(year + '-')))
                     : data.rows.every(r => (r.day ?? r[0]).startsWith(year + '-'));
@@ -223,7 +228,7 @@ def verify(window, server):
         # 原始页面错误可能包含个人信息，控制台只显示核对步骤和错误类型。
         reason = str(error) if isinstance(error, VerificationError) else type(error).__name__
         print(f"核对已停止。{reason}", flush=True)
-        raise VerificationError(reason) from error
+        raise VerificationError(reason) from None
 
 
 def main():

@@ -1,11 +1,12 @@
-function createTimeChart(report) {
+function createTimeChart(initialReport) {
+  let report = initialReport;
   const graph = $("#timeGraph");
   const mode = $("#timeMode");
   const hint = $("#timeHint");
   const metricButtons = [...document.querySelectorAll("[data-metric]")];
   const weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
   const colors = ["#edeae9", "#e6dced", "#cfb9db", "#ac89bd", "#845b99", "#643978"];
-  const legacy = !report.groups.some((group) => group.time_slots);
+  let legacy = report.count > 0 && !report.groups.some((group) => group.time_slots);
   let metric = "amount";
   let hall;
   let months, week, datedCount, timedCount;
@@ -144,16 +145,22 @@ function createTimeChart(report) {
       if (missing > 0) hint.textContent += " 有 " + missing + " 笔缺少对应时间。";
     }
   }
-  if (legacy) {
-    mode.value = "month";
-    for (const opt of mode.options) opt.disabled = opt.value !== "month";
+  function syncLegacyMode() {
+    if (legacy) mode.value = "month";
+    for (const opt of mode.options) opt.disabled = legacy && opt.value !== "month";
   }
+  syncLegacyMode();
   mode.onchange = render;
   metricButtons.forEach((btn) => btn.onclick = () => {
     metric = btn.dataset.metric;
     render();
   });
-  return (selectedHall) => {
+  return (selectedHall, nextReport, defaultLabel) => {
+    if (nextReport !== report) {
+      report = nextReport;
+      legacy = report.count > 0 && !report.groups.some((group) => group.time_slots);
+      syncLegacyMode();
+    }
     hall = selectedHall;
     months = {};
     datedCount = timedCount = 0;
@@ -173,7 +180,7 @@ function createTimeChart(report) {
     if (legacy && !hall) {
       for (const [month, cents] of Object.entries(report.monthly || {})) months[month] = [0, cents];
     }
-    $("#timeScope").textContent = hall?.name || "所有食堂";
+    $("#timeScope").textContent = hall?.name || defaultLabel;
     render();
   };
 }

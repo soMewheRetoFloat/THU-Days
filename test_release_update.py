@@ -12,8 +12,9 @@ from starlette.responses import FileResponse, RedirectResponse
 from starlette.routing import Route, Router
 
 import release_cli
-from release_update import (ASSETS, LIMIT, VERSION, Release, UpdateError, UpdateManager, check_url,
-                            download, ensure_unchanged, file_id, locations, verify, version_numbers)
+from release_update import (ASSETS, LIMIT, VERSION, Release, UpdateError, UpdateManager, changelog_entries,
+                            check_url, download, ensure_unchanged, file_id, format_release_notes, locations, verify,
+                            version_numbers)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -45,6 +46,29 @@ class ReleaseTests(unittest.TestCase):
                        {"digest": "sha256:" + "z" * 64}, {"browser_download_url": release.url + ".other"}):
             with self.subTest(change=change), self.assertRaises(UpdateError):
                 Release.parse(data | {"assets": [asset | change]})
+
+    def test_changelog_and_release_notes(self):
+        entries = changelog_entries()
+        self.assertGreaterEqual(len(entries), 1)
+        latest = entries[0]["version"]
+        self.assertGreaterEqual(version_numbers(latest), version_numbers(VERSION))
+        notes = format_release_notes(latest)
+        self.assertIn(f"## v{latest}", notes)
+        self.assertIn(entries[0]["title"], notes)
+        self.assertIn(".dmg", notes)
+        with self.assertRaises(UpdateError):
+            format_release_notes("9.9.9")
+
+    def test_parse_release_notes_field(self):
+        release = release_for(SOURCE)
+        asset = {"name": release.name, "state": "uploaded", "size": release.size,
+                 "digest": "sha256:" + release.digest, "browser_download_url": release.url}
+        data = {"draft": False, "prerelease": False, "tag_name": "v" + VERSION, "assets": [asset],
+                "body": "  ## v1.0.3\n- 新增：宿舍消费  "}
+        parsed = Release.parse(data)
+        self.assertEqual(parsed.notes, "## v1.0.3\n- 新增：宿舍消费")
+        long_data = data | {"body": "x" * 9000}
+        self.assertEqual(len(Release.parse(long_data).notes), 8000)
 
     def test_patch_version(self):
         self.assertEqual(release_cli.patch_version("1.0.0"), "1.0.1")
@@ -231,6 +255,29 @@ class UpdateManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.image.read_bytes(), SOURCE.read_bytes())
         self.assertIsNone(manager.folder)
         self.assertEqual(manager.state, "closed")
+
+    async def test_seen_version_and_dismiss_notes_during_checking(self):
+        manager = UpdateManager.create()
+        status = manager.request("status")
+        self.assertTrue(status["show_notes"])
+        # 即使更新检查正在进行，关闭更新日志弹窗也必须立即写入 seen-version。
+        manager.state = "checking"
+        dismissed = manager.request("dismiss_notes")
+        self.assertFalse(dismissed["show_notes"])
+        self.assertEqual(manager.seen_file.read_text(encoding="ascii").strip(), VERSION)
+        reopened = UpdateManager.create()
+        self.assertFalse(reopened.request("status")["show_notes"])
+        # 损坏的 seen-version 与缺失/损坏的 changelog.json 不得导致应用启动崩溃。
+        manager.seen_file.write_bytes(b"\xff\xfe\x00invalid")
+        corrupt_seen = UpdateManager.create()
+        self.assertIsNone(corrupt_seen.seen_version)
+        self.assertTrue(corrupt_seen.show_notes)
+        import release_update
+        self.addCleanup(setattr, release_update, "CHANGELOG", release_update.CHANGELOG)
+        release_update.CHANGELOG = self.root / "missing-changelog.json"
+        with self.assertLogs("release_update", level="WARNING"):
+            missing_notes = UpdateManager.create()
+        self.assertFalse(missing_notes.show_notes)
 
     async def test_close_preserves_changed_target(self):
         manager = self.prepared_manager()

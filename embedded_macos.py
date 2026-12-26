@@ -11,25 +11,50 @@ import WebKit
 from PyObjCTools import AppHelper
 
 from campus_http import LoginRequired, ServiceError, origin
-from school_auth import AUTH, seat_callback
+from school_auth import AUTH, external_auth_url, seat_callback
+
+
+def open_external_browser(url):
+    target = Foundation.NSURL.URLWithString_(url)
+    if target is not None:
+        AppKit.NSWorkspace.sharedWorkspace().openURL_(target)
 
 
 class SchoolNavigationDelegate(Foundation.NSObject):
     def webView_decidePolicyForNavigationAction_decisionHandler_(self, view, action, decide):
         target = action.targetFrame()
-        if target is None or action.shouldPerformDownload():
+        request = action.request()
+        url = str(request.URL().absoluteString())
+        visible_get = self.owner.presented and request.HTTPMethod() == "GET"
+        if target is None:
+            decide(WebKit.WKNavigationActionPolicyCancel)
+            if visible_get and external_auth_url(url, new_window=True):
+                self.owner.open_external(url)
+            return
+        if action.shouldPerformDownload():
             decide(WebKit.WKNavigationActionPolicyCancel)
             return
-        url = str(action.request().URL().absoluteString())
         if not target.isMainFrame():
             if url.lower().startswith("http://"):
                 decide(WebKit.WKNavigationActionPolicyCancel)
                 return
             decide(WebKit.WKNavigationActionPolicyAllow)
             return
-        if not self.owner.allowed(url):
+        permitted = self.owner.allowed(url)
+        if visible_get:
+            is_link = action.navigationType() == WebKit.WKNavigationTypeLinkActivated
+            if is_link and url.lower().startswith(("mailto:", "tel:")):
+                self.owner.external_cancelled = True
+                decide(WebKit.WKNavigationActionPolicyCancel)
+                return
+            if external_auth_url(url, user_link=is_link and not permitted):
+                self.owner.external_cancelled = True
+                decide(WebKit.WKNavigationActionPolicyCancel)
+                self.owner.open_external(url)
+                return
+        if not permitted:
             secure = seat_callback(url)
-            if secure and action.request().HTTPMethod() == "GET" and not self.owner.upgraded:
+            if secure and request.HTTPMethod() == "GET" and not self.owner.upgraded:
                 self.owner.upgraded = True
                 decide(WebKit.WKNavigationActionPolicyCancel)
                 request = Foundation.NSURLRequest.requestWithURL_(Foundation.NSURL.URLWithString_(secure))
@@ -38,6 +63,7 @@ class SchoolNavigationDelegate(Foundation.NSObject):
             self.owner.error = LoginRequired("学校登录页跳转到了未授权的地址，已停止登录。")
             decide(WebKit.WKNavigationActionPolicyCancel)
             return
+        self.owner.external_cancelled = False
         decide(WebKit.WKNavigationActionPolicyAllow)
 
     def webView_decidePolicyForNavigationResponse_decisionHandler_(self, view, response, decide):
@@ -57,8 +83,13 @@ class SchoolNavigationDelegate(Foundation.NSObject):
         decide(WebKit.WKNavigationResponsePolicyAllow)
 
     def webView_didFailProvisionalNavigation_withError_(self, view, navigation, error):
-        # 同一页发出下一次导航时，WebKit 会取消前一次请求；保留响应阶段已记录的授权错误。
-        if error.code() != Foundation.NSURLErrorCancelled and self.owner.error is None:
+        # 同一页发出下一次导航时，WebKit 会取消前一次请求；重定向进入外链并主动取消时会返回 WebKitError 102。
+        if error.code() == Foundation.NSURLErrorCancelled:
+            return
+        if self.owner.external_cancelled and str(error.domain()) == "WebKitErrorDomain" and error.code() == 102:
+            self.owner.external_cancelled = False
+            return
+        if self.owner.error is None:
             self.owner.error = ServiceError(f"无法连接学校认证页，网络错误 {error.code()}。")
 
     def webView_didFailNavigation_withError_(self, view, navigation, error):
@@ -113,9 +144,10 @@ def development_identifier():
 
 
 class LoginView:
-    def __init__(self, window, allowed, *, persistent=False, forgetting=False):
+    def __init__(self, window, allowed, *, persistent=False, forgetting=False, open_external=open_external_browser):
         self.window = window
         self.allowed = allowed
+        self.open_external = open_external
         self.persistent = persistent
         self.forgetting = forgetting
         self.error = None
@@ -125,6 +157,7 @@ class LoginView:
         self.closing = None
         self.presented_origin = ""
         self.upgraded = False
+        self.external_cancelled = False
 
     @property
     def presented(self):
@@ -169,6 +202,7 @@ class LoginView:
             if not self.allowed(url):
                 raise LoginRequired("学校登录地址无效。")
             self.upgraded = False
+            self.external_cancelled = False
             self.error = None
             request = Foundation.NSURLRequest.requestWithURL_(Foundation.NSURL.URLWithString_(url))
             self.view.loadRequest_(request)
@@ -231,6 +265,36 @@ class LoginView:
             store.getAllCookies_(collect)
 
         return await on_main(read)
+
+    async def clear_cookies(self, hosts):
+        targets = {host.lstrip(".").lower() for host in hosts}
+
+        def clear(done):
+            store = self.view.configuration().websiteDataStore().httpCookieStore()
+
+            def collect(items):
+                try:
+                    matched = [cookie for cookie in items
+                               if str(cookie.domain()).lstrip(".").lower() in targets]
+                    if not matched:
+                        done()
+                        return
+                    remaining = len(matched)
+
+                    def deleted():
+                        nonlocal remaining
+                        remaining -= 1
+                        if remaining == 0:
+                            done()
+
+                    for cookie in matched:
+                        store.deleteCookie_completionHandler_(cookie, deleted)
+                except Exception as error:
+                    done(error=error)
+
+            store.getAllCookies_(collect)
+
+        await on_main(clear)
 
     async def _release(self, forget):
         clear = forget or not self.persistent

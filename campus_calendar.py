@@ -4,17 +4,20 @@ from datetime import date, datetime, timedelta
 from urllib.parse import unquote
 
 from bs4 import BeautifulSoup
-from campus_http import LEARN, LoginRequired, ServiceError, check_login_page
+from campus_http import (
+    LEARN, REGISTRAR_HOST, WEBVPN, LoginRequired, ServiceError,
+    check_login_page, lbredirect_host, resolve_lbredirect_prefix,
+)
 from campus_imports import _name
 
 
-REGISTRAR = "https://zhjw.cic.tsinghua.edu.cn"
+REGISTRAR = f"https://{REGISTRAR_HOST}"
 METHODS = {"本科生": "bks_jxrl_all", "研究生": "yjs_jxrl_all"}
 KINDS = {"上课": "课表", "实验": "课表", "考试": "考试", "调课": "调课"}
 CALLBACK = "thuDaysCalendar"
 
 
-async def _open_calendar(client) -> str:
+async def _open_calendar(client) -> tuple[str, str]:
     # 学堂学生首页提供学生类别和当前会话的表单令牌。
     page = await client.get(f"{LEARN}/f/wlxt/index/course/student/")
     if page.is_redirect or "登录超时" in page.text[:500]:
@@ -40,8 +43,19 @@ async def _open_calendar(client) -> str:
         raise LoginRequired("网络学堂未返回有效的教务登录凭证。") from error
     if not isinstance(ticket, str) or not ticket.strip():
         raise LoginRequired("网络学堂未签发教务登录凭证，请重新登录。")
-    await client.get(f"{REGISTRAR}/j_acegi_login.do", params={"url": "/", "ticket": ticket})
-    return METHODS[role.group(1)]
+    registrar_base = REGISTRAR
+    login = await client.get(f"{REGISTRAR}/j_acegi_login.do", params={"url": "/", "ticket": ticket})
+    vpn_redirect = (login.has_redirect_location
+                    and lbredirect_host(login.url.join(login.headers["location"]), {REGISTRAR_HOST}) is not None)
+    if vpn_redirect:
+        prefix = await resolve_lbredirect_prefix(client, REGISTRAR_HOST)
+        client._webvpn_prefixes.clear()
+        client._webvpn_prefixes.add(prefix)
+        registrar_base = f"{WEBVPN}{prefix}"
+        await client.get(f"{registrar_base}/j_acegi_login.do", params={"url": "/", "ticket": ticket})
+    else:
+        client._webvpn_prefixes.clear()
+    return METHODS[role.group(1)], registrar_base
 
 
 def _periods(first: date, last: date):
@@ -52,11 +66,11 @@ def _periods(first: date, last: date):
         first = end + timedelta(days=1)
 
 
-def _entries(text: str) -> list:
+def _entries(text: str, *, webvpn: bool = False) -> list:
     # 只读取指定 JSONP 回调的 JSON 参数，禁止执行脚本。
     match = re.fullmatch(rf"\s*{CALLBACK}\s*\((.*)\)\s*;?\s*", text, re.DOTALL)
     if not match:
-        check_login_page(text)
+        check_login_page(text, webvpn=webvpn)
         raise ServiceError("教务系统未返回教学日历，请确认登录状态。")
     try:
         entries = json.loads(match.group(1))
@@ -101,7 +115,7 @@ async def course_report(client, year: int) -> dict:
         raise ServiceError("请选择最近十年中的一年。")
     first = date(year, 1, 1)
     last = date(year, 12, 31)
-    method = await _open_calendar(client)
+    method, registrar_base = await _open_calendar(client)
     events = set()
     for start, end in _periods(first, last):
         params = {
@@ -113,10 +127,10 @@ async def course_report(client, year: int) -> dict:
         # 学堂按日期分别查询常规日程和调课日程。
         for change in (False, True):
             query = {**params, "sjtzb": "true"} if change else params
-            response = await client.get(f"{REGISTRAR}/jxmh_out.do", params=query)
+            response = await client.get(f"{registrar_base}/jxmh_out.do", params=query)
             if response.is_redirect:
-                raise LoginRequired("教务系统要求重新认证，请重试。")
-            for item in _entries(response.text):
+                raise LoginRequired("教务系统要求重新认证，请重试。", webvpn=registrar_base != REGISTRAR)
+            for item in _entries(response.text, webvpn=registrar_base != REGISTRAR):
                 event = _event(item, change, start, end)
                 if event is not None:
                     events.add(event)

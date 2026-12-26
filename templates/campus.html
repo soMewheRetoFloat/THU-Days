@@ -124,7 +124,10 @@
     {% endif %}
       <footer>
         <span id="privacy">报告仅供本次查看。登录数据可能临时写入磁盘。换人使用前，请点「切换账号」清除本次登录数据和报告。</span>
-        <a href="https://github.com/ZaytsevZY/THU-Days" target="_blank" rel="noopener noreferrer">基于 THU-Days 改编 · 非校方应用</a>
+        <div class="footer-links">
+          <button type="button" class="footer-notes" data-open-changelog>v{{ app_version }} · 更新日志</button>
+          <a href="https://github.com/ZaytsevZY/THU-Days" target="_blank" rel="noopener noreferrer">基于 THU-Days 改编 · 非校方应用</a>
+        </div>
       </footer>
     </main>
     <script src="/static/report-session.js"></script>

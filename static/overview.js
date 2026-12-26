@@ -3,7 +3,7 @@ const get = id => document.getElementById(id);
 const opening = get("opening").textContent;
 document.querySelector("[data-year]").textContent = year;
 const chapters = [
-  ["dining", "食堂", "查询校园卡账单"],
+  ["dining", "食堂", "查看食堂和宿舍消费"],
   ["library", "自习", "查询已使用的预约"],
   ["courses", "课程", "读取教学日历"],
   ["sports", "运动", "查看普通预约、活动预约与运动记录"],
@@ -45,12 +45,32 @@ function summarize(section, title, data) {
     count += n;
   }
   if (section === "dining") {
+    const dormCounts = new Map();
     for (const hall of data.groups) {
-      for (const [slot, [n]] of Object.entries(hall.time_slots)) {
+      for (const [slot, [n]] of Object.entries(hall.time_slots ?? {})) {
         const [day, hour] = slot.split("T");
         remember(day, hour ? hour + " 时" : "", hall.name, n, hall.name + " · " + n + " 笔消费");
       }
     }
+    for (const group of data.dorm?.groups ?? []) {
+      for (const [slot, [n]] of Object.entries(group.time_slots)) {
+        const [day, hour] = slot.split("T");
+        if (!day.startsWith(year + "-")) continue;
+        if (!days.has(day)) days.set(day, []);
+        days.get(day).push({ title: "宿舍", time: hour ? hour + " 时" : "", description: group.name + " · " + n + " 笔消费" });
+        dormCounts.set(group.name, (dormCounts.get(group.name) ?? 0) + n);
+      }
+    }
+    showFavorite(title, counts);
+    showFavorite("宿舍消费", dormCounts);
+    // 消费总数包括缺少有效日期的流水，只有日期明确的记录进入月历。
+    const dorm = data.dorm;
+    return {
+      count: data.count,
+      total: data.count ? data.count + " 笔" : "食堂 0 笔",
+      detail: active.size ? "食堂 " + active.size + " 天" : data.count ? "缺少有效日期" : "食堂支出",
+      dormDetail: dorm?.count ? `宿舍 ${dorm.count} 笔` : "",
+    };
   } else if (section === "library") {
     for (const [day, start, , end, hall] of data.rows)
       remember(day, start.slice(0,5), hall, 1, hall + " · 预约至 " + end.slice(0,5));
@@ -66,10 +86,6 @@ function summarize(section, title, data) {
       remember(r.day, r.time, r.name, 1, label);
     }
   }
-  if (section === "dining") {
-    // 消费总数包括缺少有效日期的流水，只有日期明确的记录进入月历。
-    count = data.count;
-  }
   const reservations = section === "sports" && data.start ? reportSession.bookingSummary(data.rows) : null;
   const loans = section === "books" && data.start
     ? `目前未还 ${data.rows.filter(r => r.kind === "借阅中").length} 本` : "";
@@ -78,17 +94,16 @@ function summarize(section, title, data) {
     return {total: "0 次预约", detail: data.summary.used
       ? `共 ${data.summary.used} 条已使用预约，均在其他年份` : "学校未返回已使用的预约"};
   if (!count && !reservations)
-    return {total: section === "dining" ? "0 笔消费" : "0 条记录", detail: "全年查询完成"};
+    return {total: "0 条记录", detail: "全年查询完成"};
   showFavorite(title, counts);
   for (const [label, names] of bookings) showFavorite(label, names);
   if (!count) return reservations;
   const total = {
-    dining: count + " 笔", library: count + " 次预约", courses: count + " 项安排",
+    library: count + " 次预约", courses: count + " 项安排",
     sports: count + " 次运动", books: count + " 次借阅",
   }[section];
   let detail = active.size ? active.size + " 天有记录" : "缺少有效日期";
   if (loans) detail += " · " + loans;
-  if (section === "dining") detail += " · ¥" + (data.total / 100).toFixed(2);
   if (section === "sports") {
     detail = "运动 " + active.size + " 天";
     if (reservations) detail += " · " + reservations.total + "（" + reservations.detail + "）";
@@ -126,6 +141,13 @@ function displayMonth(month, day) {
   displayDay(day);
 }
 
+function chapterLine(label, cents) {
+  const line = node("span", "");
+  line.className = "chapter-line";
+  line.append(node("span", label), node("span", "¥" + (cents / 100).toFixed(2)));
+  return line;
+}
+
 function renderOverview() {
   reportSession.updateNavigation();
   days.clear();
@@ -139,15 +161,30 @@ function renderOverview() {
     if (!data && reportSession.reports[section] && reportSession.read(section, true))
       result = {total: "自选时段", detail: "查看报告 · 未计入全年"};
     entry.href = reportSession.destination(section);
-    entry.append(node("small", "0" + (i + 1) + "   /   " + title),
-      node("strong", result?.total ?? title), node("span", (result?.detail ?? guide) + " →"));
+    const total = node("strong", result?.total ?? title);
+    const summary = node("span", "");
+    summary.className = "chapter-summary";
+    if (section === "dining" && data) {
+      total.dataset.count = result.count;
+      summary.append(chapterLine(result.detail, data.total));
+      if (result.dormDetail) summary.append(chapterLine(result.dormDetail, data.dorm.total));
+    } else {
+      summary.textContent = result?.detail ?? guide;
+    }
+    const arrow = node("span", "→");
+    arrow.className = "chapter-arrow";
+    arrow.setAttribute("aria-hidden", "true");
+    const footer = node("span", "");
+    footer.className = "chapter-footer";
+    footer.append(summary, arrow);
+    entry.append(node("small", "0" + (i + 1) + "   /   " + title), total, footer);
     get("chapters").append(entry);
   }
   get("months").hidden = get("story").hidden = !days.size;
   if (!days.size) {
     get("opening").textContent = queried ? `已查询 ${queried} 个栏目，暂无可按日期展示的记录。` : opening;
     get("begin").href = reportSession.destination("dining");
-    get("begin").textContent = "从食堂开始 →";
+    get("begin").textContent = "查看校园卡账本 →";
     return;
   }
   const all = [...days.keys()].sort();
