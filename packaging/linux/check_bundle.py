@@ -61,6 +61,8 @@ def check_bundle(path):
     internal = binary.parent / "_internal"
     if not (internal / "THU-Days.png").is_file():
         raise RuntimeError("Linux 应用缺少主窗口图标 THU-Days.png")
+    if not (internal / "webview" / "js" / "api.js").is_file():
+        raise RuntimeError("Linux 应用缺少 pywebview 桥接脚本 webview/js/api.js")
     for pattern in FORBIDDEN_INTERNAL_GLOBS:
         matched = list(internal.glob(pattern))
         if matched:

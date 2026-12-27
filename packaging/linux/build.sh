@@ -72,9 +72,13 @@ if env -u DISPLAY -u WAYLAND_DISPLAY "$app" --appimage-extract-and-run --check \
 fi
 grep -q "当前 Linux 系统环境不支持" "$release/headless.err"
 
-timeout 180s xvfb-run -a "$app" --appimage-extract-and-run --check
+timeout 180s xvfb-run -a -s "-screen 0 1280x900x24" \
+    env WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+    "$app" --appimage-extract-and-run --check
 if [[ -r /dev/fuse && -w /dev/fuse ]]; then
-    timeout 180s xvfb-run -a "$app" --check
+    timeout 180s xvfb-run -a -s "-screen 0 1280x900x24" \
+        env WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+        "$app" --check
 else
     echo "当前环境没有可用的 /dev/fuse，仅验证了解压运行。"
 fi

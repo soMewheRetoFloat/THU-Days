@@ -152,7 +152,10 @@ def wait_for(window, condition, seconds=15):
 
 def check_window(window, mode, packaged):
     if not window.events.loaded.wait(20):
-        raise RuntimeError("本机窗口未加载完成")
+        raise RuntimeError(
+            f"本机窗口未加载完成 (shown={window.events.shown.is_set()}, "
+            f"before_load={window.events.before_load.is_set()})"
+        )
     wait_for(window, "document.querySelector('#generate:not([hidden])') && "
                      "document.querySelector('#trust:not([hidden])')")
     if packaged:
