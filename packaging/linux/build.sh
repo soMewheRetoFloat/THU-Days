@@ -75,7 +75,7 @@ grep -q "当前 Linux 系统环境不支持" "$release/headless.err"
 run_check() {
     timeout 180s xvfb-run -a -s "-screen 0 1280x900x24" \
         dbus-run-session -- \
-        env NO_AT_BRIDGE=1 GTK_A11Y=none \
+        env NO_AT_BRIDGE=1 GTK_A11Y=none GTK_USE_PORTAL=0 GDK_BACKEND=x11 \
             WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 \
         "$@"
 }

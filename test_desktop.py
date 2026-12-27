@@ -33,7 +33,7 @@ from linux_env import (
     format_unsupported_message, host_subprocess_env, probe_linux_environment,
     sanitize_frozen_gtk_env, select_webkit_versions,
 )
-from native_window import NativeServer
+from native_window import NativeServer, _enable_check_watchdog, check_window, wait_loaded
 from school_auth import (
     ACCOUNT_FORM, AUTH, INFO, INFO_HOST, INTERACTION, SELECT_LOGIN,
     _clear_rejected_token, _route_auth_links, external_auth_url, login_state, seat_callback,
@@ -1617,6 +1617,87 @@ class DesktopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("if (atDest && document.body && (atWebvpn ?", captured[0][0])
         await login_state(PageStub(), "dining", foreground=True, webvpn=True)
         self.assertFalse(captured[1][1]["useWebvpn"])
+
+    def test_check_watchdog_and_window_navigation_order(self):
+        import faulthandler
+        import io
+        import threading
+
+        original_stderr = sys.stderr
+        try:
+            for stream in (None, io.StringIO()):
+                sys.stderr = stream
+                self.assertFalse(_enable_check_watchdog("--check"))
+            closed_file = io.StringIO()
+            closed_file.close()
+            sys.stderr = closed_file
+            self.assertFalse(_enable_check_watchdog("--check"))
+            work = Path(__file__).resolve().parent / ".thu-days" / "work"
+            work.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=work) as folder:
+                with open(Path(folder) / "stderr.log", "w+", encoding="utf-8") as handle:
+                    sys.stderr = handle
+                    try:
+                        self.assertTrue(_enable_check_watchdog("--check"))
+                    finally:
+                        faulthandler.cancel_dump_traceback_later()
+        finally:
+            sys.stderr = original_stderr
+
+        events = SimpleNamespace(
+            loaded=threading.Event(),
+            shown=threading.Event(),
+            before_load=threading.Event(),
+            _pywebviewready=threading.Event(),
+        )
+        events.shown.set()
+        events.before_load.set()
+        with self.assertRaises(RuntimeError) as full_err:
+            wait_loaded(SimpleNamespace(events=events), "课程页", seconds=0.01)
+        self.assertIn("before_load=True", str(full_err.exception))
+        with self.assertRaises(RuntimeError) as sample_err:
+            wait_loaded(SimpleNamespace(events=events), "样例报告页", seconds=0.01, check_before_load=False)
+        self.assertNotIn("before_load", str(sample_err.exception))
+
+        trace = []
+        events.loaded.set()
+        events._pywebviewready.set()
+
+        class WindowRecorder:
+            def __init__(self):
+                self.events = events
+
+            def load_url(self, url):
+                trace.append(("load_url", url))
+                self.events.loaded.clear()
+                self.events.before_load.clear()
+                self.events._pywebviewready.clear()
+                self.events.before_load.set()
+                self.events._pywebviewready.set()
+                self.events.loaded.set()
+
+            def run_js(self, script):
+                assert self.events.before_load.is_set()
+                trace.append(("run_js", script, self.events.loaded.is_set(), self.events._pywebviewready.is_set()))
+                if ".example" in script:
+                    self.events._pywebviewready.set()
+                    self.events.loaded.set()
+
+            def evaluate_js(self, script):
+                assert self.events.loaded.is_set() and self.events._pywebviewready.is_set()
+                trace.append(("evaluate_js", script))
+                return True
+
+        check_window(WindowRecorder(), "--check", True, "http://127.0.0.1:8000/")
+        load_urls = [entry[1] for entry in trace if entry[0] == "load_url"]
+        self.assertEqual(load_urls, [
+            "http://127.0.0.1:8000/?module=courses",
+            "http://127.0.0.1:8000/?module=dining",
+        ])
+        click_entry = [entry for entry in trace if entry[0] == "run_js" and ".example" in entry[1]]
+        self.assertEqual(click_entry, [("run_js", "document.querySelector('.example').click()", False, False)])
+        update_checks = [entry[1] for entry in trace if entry[0] == "evaluate_js" and "#updateVersion" in entry[1]]
+        self.assertEqual(len(update_checks), 3)
 
 
 if __name__ == "__main__":

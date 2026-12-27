@@ -1,6 +1,8 @@
 import asyncio
 import concurrent.futures
+import faulthandler
 import importlib
+import io
 import json
 import os
 from pathlib import Path
@@ -149,16 +151,34 @@ def wait_for(window, condition, seconds=15):
     raise RuntimeError(f"窗口自检超时 {condition}")
 
 
-def check_window(window, mode, packaged):
-    if not window.events.loaded.wait(20):
-        raise RuntimeError(
-            f"本机窗口未加载完成 (shown={window.events.shown.is_set()}, "
-            f"before_load={window.events.before_load.is_set()})"
-        )
+def _enable_check_watchdog(check):
+    stream = sys.stderr
+    if stream is None or getattr(stream, "closed", False) or not hasattr(stream, "fileno"):
+        return False
+    try:
+        fd = stream.fileno()
+    except (io.UnsupportedOperation, OSError, ValueError):
+        return False
+    if not isinstance(fd, int) or fd < 0:
+        return False
+    faulthandler.dump_traceback_later(120 if check == "--check-auth" else 60, exit=True, file=stream)
+    return True
+
+
+def wait_loaded(window, stage, seconds=20, *, check_before_load=True):
+    if not window.events.loaded.wait(seconds):
+        detail = f"shown={window.events.shown.is_set()}"
+        if check_before_load:
+            detail += f", before_load={window.events.before_load.is_set()}"
+        raise RuntimeError(f"本机窗口未加载完成（{stage}，{detail}）")
+
+
+def check_window(window, mode, packaged, home):
+    expected_version = json.dumps(f"当前版本 {VERSION}")
+    wait_loaded(window, "首页")
     wait_for(window, "document.querySelector('#generate:not([hidden])') && "
                      "document.querySelector('#trust:not([hidden])')")
     if packaged:
-        expected_version = json.dumps(f"当前版本 {VERSION}")
         wait_for(window, "document.querySelector('#updates:not([hidden])') && "
                          f"document.querySelector('#updateVersion').textContent === {expected_version}")
         window.run_js("document.querySelector('#updateToggle').click()")
@@ -172,11 +192,20 @@ def check_window(window, mode, packaged):
                          f"document.getElementById('progress').textContent.includes({verify_hint})", 45)
         window.run_js("document.getElementById('cancelLogin').click()")
         wait_for(window, "document.getElementById('authBar').hidden && document.querySelector('#retry:not([hidden])')")
-    window.run_js("location.href='/?module=courses'")
+    window.load_url(f"{home}?module=courses")
+    wait_loaded(window, "课程页")
     wait_for(window, "document.querySelector('#calendar:not([hidden])')")
-    window.run_js("location.href='/?module=dining'")
+    if packaged:
+        wait_for(window, f"document.querySelector('#updateVersion')?.textContent === {expected_version}")
+    window.load_url(f"{home}?module=dining")
+    wait_loaded(window, "食堂页")
     wait_for(window, "document.querySelector('.example')")
+    if packaged:
+        wait_for(window, f"document.querySelector('#updateVersion')?.textContent === {expected_version}")
+    window.events.loaded.clear()
+    window.events._pywebviewready.clear()
     window.run_js("document.querySelector('.example').click()")
+    wait_loaded(window, "样例报告页", check_before_load=False)
     wait_for(window, "document.querySelector('#content:not([hidden])')")
 
 
@@ -239,7 +268,10 @@ def run_native(config, listener, *, check=None, verify=None, development=False):
     if gui in ("cocoa", "gtk"):
         window.events.closing += server.on_closing
     window.events.closed += server.stop
+    watchdog = False
     try:
+        if check:
+            watchdog = _enable_check_watchdog(check)
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
             serving = workers.submit(server.run, sockets=[listener])
             try:
@@ -250,7 +282,7 @@ def run_native(config, listener, *, check=None, verify=None, development=False):
                     raise RuntimeError("查询服务未能启动")
                 server.ready.result()
                 if check:
-                    checking = workers.submit(check_window, window, check, packaged)
+                    checking = workers.submit(check_window, window, check, packaged, home)
                     checking.add_done_callback(lambda future: server.close_window())
                 if verify:
                     verification = workers.submit(verify, window, server)
@@ -268,5 +300,9 @@ def run_native(config, listener, *, check=None, verify=None, development=False):
                 server.stop()
                 serving.result()
     finally:
-        if main_storage is not None and cleanup_storage is not None:
-            cleanup_storage(main_storage)
+        try:
+            if main_storage is not None and cleanup_storage is not None:
+                cleanup_storage(main_storage)
+        finally:
+            if watchdog:
+                faulthandler.cancel_dump_traceback_later()
