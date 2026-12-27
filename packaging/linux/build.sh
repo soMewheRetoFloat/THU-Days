@@ -14,7 +14,6 @@ export PYINSTALLER_CONFIG_DIR="$build/cache"
 mkdir -p "$TMPDIR" "$build" "$root/dist"
 release=$(mktemp -d "$build/release.XXXXXXXX")
 trap 'rm -rf -- "$release"' EXIT
-export PLAYWRIGHT_BROWSERS_PATH="$release/browsers"
 appdir="$release/THU-Days.AppDir"
 app="$release/$name"
 
@@ -29,45 +28,50 @@ download https://github.com/AppImage/type2-runtime/releases/download/20251108/ru
     "$release/runtime" 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 chmod +x "$release/appimagetool"
 
-# 窗口和后台认证共用完整版 Chromium，只收录当前版本的浏览器目录。
-python -m playwright install --no-shell chromium
-chromium=("$PLAYWRIGHT_BROWSERS_PATH"/chromium-[0-9]*)
-if [[ ${#chromium[@]} != 1 || ! -x "${chromium[0]}/chrome-linux64/chrome" ]]; then
-    echo "无法确认 Playwright 当前使用的 Chromium 版本。" >&2
-    exit 1
-fi
+icon="$root/static/THU-Days.ico"
+frame=$(identify -format '%w %h\n' "$icon" | awk '$1 == 256 && $2 == 256 {print NR - 1}')
+[[ "$frame" =~ ^[0-9]+$ ]]
+convert "${icon}[${frame}]" "$release/THU-Days.png"
+[[ "$(identify -format '%wx%h' "$release/THU-Days.png")" == 256x256 ]]
+
 python -m PyInstaller --name THU-Days --onedir --noupx --log-level WARN \
     --specpath "$release" --distpath "$release" --workpath "$release/work" \
     --add-data "$root/templates:templates" --add-data "$root/static:static" \
-    --add-data "$root/VERSION:." \
+    --add-data "$root/VERSION:." --add-data "$release/THU-Days.png:." \
     --add-data "$root/sample_dining.json:." --add-data "$root/LICENSE:." --add-data "$root/README.md:." \
     --collect-data tzdata --copy-metadata icalendar --copy-metadata recurring-ical-events \
-    --exclude-module native_window --exclude-module webview \
+    --hidden-import embedded_auth --hidden-import embedded_linux --hidden-import linux_env \
+    --hidden-import webview.platforms.gtk --hidden-import gi --hidden-import cairo \
+    --exclude-module playwright --exclude-module greenlet \
     --exclude-module embedded_macos --exclude-module embedded_windows \
+    --exclude-module webview.platforms.cocoa --exclude-module webview.platforms.winforms \
+    --exclude-module webview.platforms.edgechromium --exclude-module webview.platforms.qt \
+    --exclude-module webview.platforms.cef \
     "$root/linux_main.py"
 
 mkdir -p "$appdir/usr"
 mv "$release/THU-Days" "$appdir/usr/bin"
 ln -s usr/bin/THU-Days "$appdir/AppRun"
 internal="$appdir/usr/bin/_internal"
-mkdir "$internal/browsers"
-cp -a "${chromium[0]}" "$internal/browsers/"
-python packaging/linux/check_bundle.py "$appdir/usr/bin/THU-Days" "${chromium[0]##*/}"
+python packaging/linux/prune_system_libs.py "$internal"
+python packaging/linux/check_bundle.py "$appdir/usr/bin/THU-Days"
 
 cp packaging/linux/THU-Days.desktop "$appdir/"
 desktop-file-validate "$appdir/THU-Days.desktop"
-icon="$root/static/THU-Days.ico"
-frame=$(identify -format '%w %h\n' "$icon" | awk '$1 == 256 && $2 == 256 {print NR - 1}')
-[[ "$frame" =~ ^[0-9]+$ ]]
-convert "${icon}[${frame}]" "$appdir/THU-Days.png"
-[[ "$(identify -format '%wx%h' "$appdir/THU-Days.png")" == 256x256 ]]
+cp "$release/THU-Days.png" "$appdir/THU-Days.png"
 ARCH=x86_64 "$release/appimagetool" --appimage-extract-and-run \
     --runtime-file "$release/runtime" "$appdir" "$app"
 
-# 使用空白用户目录运行成品，避免外部浏览器缓存影响检查结果。
-unset PLAYWRIGHT_BROWSERS_PATH PLAYWRIGHT_NODEJS_PATH
+# 使用空白用户目录验证环境扫描拒绝路径与桌面自检路径。
 mkdir -m 700 "$release/home"
 export HOME="$release/home" THU_DAYS_CHECK_APPIMAGE="$app"
+if env -u DISPLAY -u WAYLAND_DISPLAY "$app" --appimage-extract-and-run --check \
+    >"$release/headless.out" 2>"$release/headless.err"; then
+    echo "缺少图形会话时未拒绝启动。" >&2
+    exit 1
+fi
+grep -q "当前 Linux 系统环境不支持" "$release/headless.err"
+
 timeout 180s xvfb-run -a "$app" --appimage-extract-and-run --check
 if [[ -r /dev/fuse && -w /dev/fuse ]]; then
     timeout 180s xvfb-run -a "$app" --check
@@ -75,4 +79,5 @@ else
     echo "当前环境没有可用的 /dev/fuse，仅验证了解压运行。"
 fi
 mv "$app" "$root/dist/$name"
+ls -lh "$root/dist/$name"
 echo "$root/dist/$name"

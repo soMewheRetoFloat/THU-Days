@@ -56,6 +56,10 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libcairo2-dev libgirepository1.0-dev libglib2.0-dev \
+            libgtk-3-0 libwebkit2gtk-4.1-0 gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
+            xvfb xauth fonts-noto-cjk imagemagick desktop-file-utils fuse3
           python -m pip install -r packaging/linux/requirements.txt
           version=$(python -c 'from release_update import VERSION; print("v" + VERSION)')
           [[ "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
@@ -65,8 +69,6 @@ jobs:
           mkdir -p dist
           python release_cli.py notes "$version" > dist/release-notes.md
           python -m unittest -v test_desktop test_pagination test_seats test_campus_imports test_release_update
-          python -m playwright install-deps chromium
-          sudo apt-get install -y xauth fonts-noto-cjk imagemagick desktop-file-utils fuse3
           test -r /dev/fuse
           test -w /dev/fuse
           bash packaging/linux/build.sh

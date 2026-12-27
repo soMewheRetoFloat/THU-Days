@@ -8,7 +8,7 @@
 
 - [Mac 版](https://github.com/soMewheRetoFloat/THU-Days/releases/latest/download/THU-Days.dmg) 适用于 Apple M 系列芯片和 macOS 14 或更高版本。打开磁盘镜像，把应用拖入「应用程序」后打开。
 - [Windows 版](https://github.com/soMewheRetoFloat/THU-Days/releases/latest/download/THU-Days.exe) 适用于 x64 电脑。双击 THU-Days.exe，需要 Microsoft Edge WebView2 运行时和 .NET Framework 4.6.2 或更新版本。
-- [Linux 版](https://github.com/soMewheRetoFloat/THU-Days/releases/latest/download/THU-Days-linux-x86_64.AppImage) 面向 Ubuntu 22.04 及更新的 x86_64 桌面环境，内含 Chromium。右键点击下载的文件，在「属性」的「权限」中允许作为程序执行，再双击打开。没有 FUSE 时，在下载目录运行 `./THU-Days-linux-x86_64.AppImage --appimage-extract-and-run`。可以参考 [AppImage 说明](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)。
+- [Linux 版](https://github.com/soMewheRetoFloat/THU-Days/releases/latest/download/THU-Days-linux-x86_64.AppImage) 面向配备 GTK 3 与 WebKit2GTK（4.1 或 4.0，版本 2.40 及以上）的 x86_64 桌面环境，启动前会自动检测系统环境，不满足条件时直接提示缺失依赖。右键点击下载的文件，在「属性」的「权限」中允许作为程序执行，再双击打开。没有 FUSE 时，在下载目录运行 `./THU-Days-linux-x86_64.AppImage --appimage-extract-and-run`。可以参考 [AppImage 说明](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)。
 
 当前 Mac 版仅在本机签名，未经公证，Windows 版未签名。系统可能拦截下载的程序。
 
@@ -20,7 +20,7 @@
 
 ## 生成年度报告
 
-在右上角选择年份，默认今年，可选近十年。点击「一键生成年度总结」。Mac 和 Windows 在主窗口显示清华统一认证，Linux 会打开专用登录页。请核对学校域名，只在学校页面输入密码或验证码。是否允许统一登录、是否需要补充验证，以学校页面为准。如果学校询问是否信任这台设备，请自行选择。点击「取消登录」可停止本次查询，已完成的结果会保留。
+在右上角选择年份，默认今年，可选近十年。点击「一键生成年度总结」。Mac、Windows 与 Linux 均在主窗口内显示清华统一认证。请核对学校域名，只在学校页面输入密码或验证码。是否允许统一登录、是否需要补充验证，以学校页面为准。如果学校询问是否信任这台设备，请自行选择。点击「取消登录」可停止本次查询，已完成的结果会保留。
 
 验证通过后，主窗口自动返回查询进度。应用在每个栏目开始时申请对应系统的授权，通过 HTTPS 查询记录。某个系统授权失败时，可跳过该项继续查询。查询进度显示学校记录数，栏目总览和详情会合并手动添加及导入的记录。
 
@@ -38,7 +38,7 @@
 
 食堂与自习的全年报告和自选日期报告分别保留最近一次成功查询。总览仅汇总全年查询和手动添加、导入的记录。点击已有报告的栏目可直接查看详情，点击「重新查询」更改日期。重新生成时会清除所选年份上一轮在线记录，保留其他年份、自选日期及手动添加和导入的数据。单项样例不会加入总览。教学日历分时段读取，包含课表、考试和校历调整，记录可见范围取决于校方系统。查询期间请保持主窗口打开。
 
-应用仅监听本机地址。Mac 和 Windows 桌面版使用独立的普通浏览会话登录学校网站。Mac 版使用独立的 WKWebsiteDataStore，Windows 版使用独立的 WebView2 用户配置。系统可能将登录数据临时写入磁盘。切换账号或正常退出时，应用会清理本次登录数据。若程序异常退出，临时数据可能残留。
+应用仅监听本机地址。Mac、Windows 与 Linux 桌面版均使用独立的普通浏览会话登录学校网站。Mac 版使用独立的 WKWebsiteDataStore，Windows 版使用独立的 WebView2 用户配置，Linux 版使用独立的 WebKit2GTK WebsiteDataManager 临时目录。系统可能将登录数据临时写入磁盘。切换账号或正常退出时，应用会清理本次登录数据。若程序异常退出，临时数据可能残留。
 
 同一窗口换年份查询时，可复用仍有效的登录状态。报告仅供当前窗口查看。学校要求补充验证时，请在认证页完成。已有栏目获得授权后，若学校重新要求输入账号，或需要换人使用，请点「切换账号」并确认。应用会清除本次登录数据和各年份报告，包括手动添加和导入的记录。
 
@@ -46,11 +46,11 @@
 
 在这份年度版源码目录内，macOS 或 Linux 运行 `sh start.sh`，Windows 双击 `start.cmd`。首次启动时脚本会用 uv 准备 Python 3.12 与依赖。请在程序自动打开的窗口中查询，使用期间保持终端开启。
 
-macOS 和 Windows 从源码启动只需安装 `requirements.txt` 中的依赖。仅 Linux 源码版需要预先安装 Google Chrome，登录时会打开专用标签页。Linux 的 `start.sh` 会同时安装 `requirements.txt` 和 `packaging/requirements-browser.txt` 中的依赖。
+macOS 和 Windows 从源码启动只需安装 `requirements.txt` 中的依赖。Linux 从源码启动需要系统安装 GTK 3 与 WebKit2GTK（4.1 或 4.0，2.40 及以上）及其开发头文件，`start.sh` 会同时安装 `requirements.txt` 和 `packaging/requirements-linux.txt` 中的依赖。
 
 ## 开发版登录
 
-仅在个人电脑上使用。Mac 双击 `THU-Days Dev.command`，Windows 双击 `THU-Days Dev.cmd`。开发版窗口标题显示「保留学校登录」。开发环境也可以运行 `python run.py --dev` 或 `python verify_annual.py --dev`。
+仅在个人电脑上使用。Mac 双击 `THU-Days Dev.command`，Windows 双击 `THU-Days Dev.cmd`，Linux 运行 `sh start.sh --dev`。开发版窗口标题显示「保留学校登录」。开发环境也可以运行 `python run.py --dev` 或 `python verify_annual.py --dev`。
 
 开发版会复用独立的 WebKit 或 WebView2 配置。学校决定哪些登录状态能跨重启保留以及何时需要再次验证。同一电脑账户下的其他人也可能通过开发版直接查询你的数据。点击「切换账号」可清除开发版的学校登录状态，即使刚打开窗口也可以清除。报告仍只在本次窗口内可见。正式版使用独立的临时配置，退出时清理。
 

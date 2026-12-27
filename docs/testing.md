@@ -54,7 +54,7 @@ bash -n packaging/build-mac.sh && bash -n packaging/linux/build.sh
 
 - **macOS arm64**：运行 `bash packaging/build-mac.sh`，自动检查 `pyi-archive_viewer` 必含/禁用模块、图标字节一致、`codesign --verify --deep --strict`、成品启动 `--check` 与 `hdiutil verify`。
 - **Windows x64**：运行 `python packaging/windows/build.py`（仅更新源码可加 `--offline --assemble`），自动校验依赖集合（[check_runtime.py](../packaging/windows/check_runtime.py)）、交叉编译 Go 启动器、执行 `go test` 运行 [bundle_test.go](../packaging/windows/bundle_test.go)（含 PE 架构、GUI 子系统、图标一致、内嵌包解压、旧缓存清理与禁用标记保留），在 Windows 主机上额外运行 `THU-Days.exe --check`。
-- **Linux x86_64**：在 Ubuntu 22.04 x86_64 运行 `bash packaging/linux/build.sh`，校验内嵌 Chromium 与模块（[check_bundle.py](../packaging/linux/check_bundle.py)）、`.desktop` 校验、256×256 图标提取，并在空白 `HOME` 与 `xvfb-run` 中验证 `--appimage-extract-and-run --check` 及 FUSE 模式 `--check`。
+- **Linux x86_64**：在 Ubuntu 22.04 x86_64 运行 `bash packaging/linux/build.sh`，自动剥离宿主系统库（[prune_system_libs.py](../packaging/linux/prune_system_libs.py)）、校验模块、图标与 `ldd` 动态链接（[check_bundle.py](../packaging/linux/check_bundle.py)）、`.desktop` 校验、256×256 图标校验，并在空白 `HOME` 中验证无图形会话时的环境扫描拒绝路径，以及 `xvfb-run` 下的 `--appimage-extract-and-run --check` 与 FUSE `--check`。
 - **CI 触发**：GitHub Actions [release.yml](../.github/workflows/release.yml) 支持 `workflow_dispatch` 手动触发三端构建与自检（不创建 Release）。
 
 ### L4：个人账号端到端验证
@@ -93,8 +93,8 @@ bash -n packaging/build-mac.sh && bash -n packaging/linux/build.sh
 | `THU_DAYS_CHECK_APPIMAGE` | [packaging/linux/build.sh](../packaging/linux/build.sh)、[linux_main.py](../linux_main.py) | Linux 打包自检时校验 `APPIMAGE` 与待测文件指向同一文件 | 未设置 |
 | `XDG_CONFIG_HOME` | [release_update.py](../release_update.py) | Linux 下存放 `THU-Days/disable-auto-update` 的基准目录（空或相对路径回退 `~/.config`） | `~/.config` |
 | `LOCALAPPDATA` | [release_update.py](../release_update.py)、[launch_windows.go](../packaging/windows/launch_windows.go) | Windows 缓存目录与自动更新开关存放目录 | 系统默认 |
-| `PLAYWRIGHT_BROWSERS_PATH` | [run.py](../run.py)、[school_auth.py](../school_auth.py)、[linux_main.py](../linux_main.py)、[packaging/linux/build.sh](../packaging/linux/build.sh) | 指定内置 Chromium 位置；设置后使用内嵌 `chromium` 通道，未设置时使用系统 Chrome | 未设置 |
-| `PLAYWRIGHT_NODEJS_PATH` | [linux_main.py](../linux_main.py) | Linux AppImage 内置 Playwright Node 驱动路径 | 未设置 |
+| `XDG_CACHE_HOME` | [embedded_linux.py](../embedded_linux.py)、[native_window.py](../native_window.py) | Linux 主窗口与认证控件临时会话目录的基准路径（空或相对路径回退 `~/.cache`） | `~/.cache` |
+| `PLAYWRIGHT_BROWSERS_PATH` | [run.py](../run.py)、[school_auth.py](../school_auth.py) | 浏览器界面测试（L2）指定 Chromium 位置；未设置时使用系统 Chrome | 未设置 |
 | `THU_TEST_RUNNER` | [.github/workflows/upgrade.yml](../.github/workflows/upgrade.yml)、[packaging/check_upgrade.py](../packaging/check_upgrade.py) | 限定升级验证脚本仅在 `github-hosted` 托管环境中执行 | 未设置 |
 | `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` | [packaging/check_upgrade.py](../packaging/check_upgrade.py) | Windows 升级测试为被测 WebView2 临时开启回环调试端口 | 未设置 |
 | `TMPDIR` / `PYINSTALLER_CONFIG_DIR` | [release_cli.py](../release_cli.py)、`packaging/*` | 将临时与构建缓存隔离在 `.thu-days/` 下，避免污染系统临时目录 | 系统默认 |

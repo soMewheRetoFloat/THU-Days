@@ -24,6 +24,7 @@ mkdir -p "$stage"
   --hidden-import objc --hidden-import WebKit --hidden-import PyObjCTools.AppHelper \
   --hidden-import AppKit --hidden-import Foundation \
   --exclude-module playwright --exclude-module greenlet --exclude-module embedded_windows \
+  --exclude-module embedded_linux --exclude-module linux_env \
   "$root/desktop_main.py"
 
 app="$stage/THU-Days.app"
@@ -40,8 +41,8 @@ for module in release_update embedded_auth embedded_macos objc WebKit PyObjCTool
         exit 1
     fi
 done
-if [ -e "$app/Contents/Resources/browsers" ] || grep -Eq '^ (playwright|greenlet|embedded_windows)(\.|$)' "$modules"; then
-    echo "Mac 应用包含多余的浏览器或 Windows 组件" >&2
+if [ -e "$app/Contents/Resources/browsers" ] || grep -Eq '^ (playwright|greenlet|embedded_windows|embedded_linux|linux_env)(\.|$)' "$modules"; then
+    echo "Mac 应用包含多余的浏览器或其他平台组件" >&2
     exit 1
 fi
 codesign --force --sign - "$app"
