@@ -1213,6 +1213,30 @@ class DesktopTests(unittest.IsolatedAsyncioTestCase):
             active_view.closing = object()
             self.assertFalse(active_view._can_finish_start())
 
+            # WebKitNetworkProcess 退出短暂占用缓存目录时，remove_storage_tree 重试后完成删除。
+            retry_dir = Path(folder) / "webkit-cache"
+            retry_dir.mkdir()
+            (retry_dir / "entry").write_text("x", encoding="utf-8")
+            attempts = []
+            real_rmtree = embedded_linux.shutil.rmtree
+
+            def flaky_rmtree(target):
+                attempts.append(target)
+                if len(attempts) < 3:
+                    raise OSError(39, "Directory not empty", str(target))
+                return real_rmtree(target)
+
+            with mock.patch.object(embedded_linux.shutil, "rmtree", side_effect=flaky_rmtree):
+                embedded_linux.remove_storage_tree(retry_dir, retries=5, delay=0)
+            self.assertEqual(len(attempts), 3)
+            self.assertFalse(retry_dir.exists())
+
+            stuck_dir = Path(folder) / "stuck-cache"
+            stuck_dir.mkdir()
+            with mock.patch.object(embedded_linux.shutil, "rmtree", side_effect=OSError(39, "Directory not empty")):
+                with self.assertRaises(OSError):
+                    embedded_linux.remove_storage_tree(stuck_dir, retries=2, delay=0)
+
     async def test_clear_rejected_token_only_removes_matching_origin_key(self):
         class PageStub:
             def __init__(self, same_origin):

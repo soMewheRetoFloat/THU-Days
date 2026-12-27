@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 if sys.platform == "linux":
     import gi
@@ -80,6 +81,21 @@ def linux_cache_root():
     root = base / "thu-days-session"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     return root
+
+
+def remove_storage_tree(path, *, retries=20, delay=0.05):
+    # WebKit2GTK 的 WebKitNetworkProcess 退出时可能短暂读写缓存目录，短暂重试以等待其释放。
+    target = Path(path)
+    for attempt in range(retries):
+        if not target.exists():
+            return
+        try:
+            shutil.rmtree(target)
+            return
+        except OSError:
+            if attempt == retries - 1:
+                raise
+            time.sleep(delay)
 
 
 def prepare_gtk_overlay(window):
@@ -678,7 +694,7 @@ class LoginView:
             storage_dir = self.storage_dir
             self.storage_dir = None
             if clear and storage_dir is not None and storage_dir.exists():
-                shutil.rmtree(storage_dir)
+                remove_storage_tree(storage_dir)
 
     async def close(self, *, forget=False):
         if self.closing is None:

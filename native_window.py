@@ -4,7 +4,6 @@ import importlib
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 import threading
@@ -194,6 +193,7 @@ def run_native(config, listener, *, check=None, verify=None, development=False):
     icon = None
     storage = None
     main_storage = None
+    cleanup_storage = None
     prepare_overlay = None
     if sys.platform == "win32":
         from webview.platforms import winforms
@@ -212,9 +212,10 @@ def run_native(config, listener, *, check=None, verify=None, development=False):
         from linux_env import ensure_linux_environment
 
         ensure_linux_environment()
-        from embedded_linux import linux_cache_root, prepare_gtk_overlay
+        from embedded_linux import linux_cache_root, prepare_gtk_overlay, remove_storage_tree
 
         prepare_overlay = prepare_gtk_overlay
+        cleanup_storage = remove_storage_tree
         for candidate in (root / "THU-Days.png", root / "packaging" / "linux" / "THU-Days.png"):
             if candidate.is_file():
                 icon = str(candidate)
@@ -267,5 +268,5 @@ def run_native(config, listener, *, check=None, verify=None, development=False):
                 server.stop()
                 serving.result()
     finally:
-        if main_storage is not None and main_storage.exists():
-            shutil.rmtree(main_storage)
+        if main_storage is not None and cleanup_storage is not None:
+            cleanup_storage(main_storage)
