@@ -151,6 +151,8 @@ class EmbeddedLogin:
             from embedded_macos import LoginView
         elif sys.platform == "win32":
             from embedded_windows import LoginView
+        elif sys.platform == "linux":
+            from embedded_linux import LoginView
         else:
             raise ServiceError("当前系统不支持此认证控件。")
         self.policy = NavigationPolicy()

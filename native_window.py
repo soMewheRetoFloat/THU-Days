@@ -4,7 +4,9 @@ import importlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
+import tempfile
 import threading
 import time
 
@@ -12,7 +14,7 @@ import uvicorn
 import webview
 
 from desktop import DesktopTab
-from release_update import VERSION
+from release_update import VERSION, appimage_path
 
 
 class NativeServer(uvicorn.Server):
@@ -29,6 +31,7 @@ class NativeServer(uvicorn.Server):
         self._cleanup_started = False
         self._closed_loop = False
         self._destroy_after_cleanup = False
+        self._allow_destroy = False
         self.cleanup = None
 
     async def main_loop(self):
@@ -53,8 +56,19 @@ class NativeServer(uvicorn.Server):
                     self._closed_loop = True
                     destroy = self._destroy_after_cleanup
                     self._destroy_after_cleanup = False
-                if destroy and self.window is not None and not self.window.events.closed.is_set():
-                    self.window.destroy()
+                if destroy:
+                    self._finish_destroy()
+
+    def _finish_destroy(self):
+        self._allow_destroy = True
+        if self.window is not None and not self.window.events.closed.is_set():
+            self.window.destroy()
+
+    def on_closing(self):
+        if self._allow_destroy:
+            return True
+        self.close_window()
+        return False
 
     def close_window(self):
         # WebKit 清理网站数据的回调依赖主线程，清理完成后再关闭原生窗口。
@@ -76,9 +90,9 @@ class NativeServer(uvicorn.Server):
                 task = self.cleanup
                 should_destroy = False
         if task is not None:
-            task.add_done_callback(lambda future: self.window.destroy())
-        elif should_destroy and self.window is not None and not self.window.events.closed.is_set():
-            self.window.destroy()
+            task.add_done_callback(lambda future: self._finish_destroy())
+        elif should_destroy:
+            self._finish_destroy()
         return False
 
     def stop(self):
@@ -142,16 +156,18 @@ def check_window(window, mode, packaged):
     wait_for(window, "document.querySelector('#generate:not([hidden])') && "
                      "document.querySelector('#trust:not([hidden])')")
     if packaged:
+        expected_version = json.dumps(f"当前版本 {VERSION}")
         wait_for(window, "document.querySelector('#updates:not([hidden])') && "
-                         f"document.querySelector('#updateVersion').textContent === '当前版本 {VERSION}'")
+                         f"document.querySelector('#updateVersion').textContent === {expected_version}")
         window.run_js("document.querySelector('#updateToggle').click()")
         wait_for(window, "document.querySelector('#updatePanel:not([hidden]) #updateCheck:enabled')")
         window.run_js("document.querySelector('#updateToggle').click()")
     if mode == "--check-auth":
+        verify_hint = json.dumps("完成验证")
         window.run_js("document.getElementById('generate').click()")
         wait_for(window, "document.querySelector('#authBar:not([hidden])') && "
                          "document.getElementById('authHost').textContent === 'id.tsinghua.edu.cn' && "
-                         "document.getElementById('progress').textContent.includes('完成验证')", 45)
+                         f"document.getElementById('progress').textContent.includes({verify_hint})", 45)
         window.run_js("document.getElementById('cancelLogin').click()")
         wait_for(window, "document.getElementById('authBar').hidden && document.querySelector('#retry:not([hidden])')")
     window.run_js("location.href='/?module=courses'")
@@ -163,10 +179,19 @@ def check_window(window, mode, packaged):
 
 
 def run_native(config, listener, *, check=None, verify=None, development=False):
-    gui = "cocoa" if sys.platform == "darwin" else "edgechromium"
+    if sys.platform == "darwin":
+        gui = "cocoa"
+    elif sys.platform == "win32":
+        gui = "edgechromium"
+    elif sys.platform == "linux":
+        gui = "gtk"
+    else:
+        raise RuntimeError(f"当前系统 {sys.platform} 不支持桌面窗口。")
     root = Path(__file__).resolve().parent
     icon = None
     storage = None
+    main_storage = None
+    prepare_overlay = None
     if sys.platform == "win32":
         from webview.platforms import winforms
         if winforms.renderer != "edgechromium":
@@ -180,41 +205,64 @@ def run_native(config, listener, *, check=None, verify=None, development=False):
     elif sys.platform == "darwin" and not getattr(sys, "frozen", False):
         # 打包后的 macOS 应用由系统读取 Info.plist 中的图标。
         icon = str(root / "packaging" / "THU-Days.icns")
+    elif sys.platform == "linux":
+        from linux_env import ensure_linux_environment
+
+        ensure_linux_environment()
+        from embedded_linux import linux_cache_root, prepare_gtk_overlay
+
+        prepare_overlay = prepare_gtk_overlay
+        for candidate in (root / "THU-Days.png", root / "packaging" / "linux" / "THU-Days.png"):
+            if candidate.is_file():
+                icon = str(candidate)
+                break
+        # Linux 主窗口使用每次独立创建的临时目录，既保留 WebStorage 又在退出后彻底删除。
+        main_storage = Path(tempfile.mkdtemp(prefix="main-", dir=linux_cache_root()))
+        storage = str(main_storage)
     home = f"http://{config.host}:{config.port}/"
     title = "THU-Days Dev · 保留学校登录" if development else "清华园里的一年 · THU-Days"
     window = webview.create_window(title, home, width=1180, height=820,
                                    min_size=(760, 560), background_color="#F4F0E9")
-    packaged = not development and (getattr(sys, "frozen", False) or
-                                     (sys.platform == "win32" and "THU_DAYS_LAUNCHER" in os.environ))
+    if sys.platform == "linux":
+        packaged = not development and getattr(sys, "frozen", False) and appimage_path() is not None
+    else:
+        packaged = not development and (getattr(sys, "frozen", False) or
+                                         (sys.platform == "win32" and "THU_DAYS_LAUNCHER" in os.environ))
     server = NativeServer(config, window, home, development=development, packaged=packaged, check=bool(check))
     window.expose(server.desktop)
-    if gui == "cocoa":
-        window.events.closing += server.close_window
+    if prepare_overlay is not None:
+        window.events.before_show += lambda: prepare_overlay(window)
+    if gui in ("cocoa", "gtk"):
+        window.events.closing += server.on_closing
     window.events.closed += server.stop
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
-        serving = workers.submit(server.run, sockets=[listener])
-        try:
-            done, _ = concurrent.futures.wait([server.ready, serving],
-                                              return_when=concurrent.futures.FIRST_COMPLETED)
-            if serving in done:
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
+            serving = workers.submit(server.run, sockets=[listener])
+            try:
+                done, _ = concurrent.futures.wait([server.ready, serving],
+                                                  return_when=concurrent.futures.FIRST_COMPLETED)
+                if serving in done:
+                    serving.result()
+                    raise RuntimeError("查询服务未能启动")
+                server.ready.result()
+                if check:
+                    checking = workers.submit(check_window, window, check, packaged)
+                    checking.add_done_callback(lambda future: server.close_window())
+                if verify:
+                    verification = workers.submit(verify, window, server)
+                agent = "THUDaysDev/1 THUDaysDesktop/1" if development else "THUDaysDesktop/1"
+                if packaged:
+                    agent = "THUDaysRelease/1 " + agent
+                webview.start(gui=gui, icon=icon, private_mode=storage is None, storage_path=storage,
+                              user_agent=agent,
+                              localization={"global.quitConfirmation": "确定退出吗？"})
+                if check:
+                    checking.result()
+                if verify:
+                    verification.result()
+            finally:
+                server.stop()
                 serving.result()
-                raise RuntimeError("查询服务未能启动")
-            server.ready.result()
-            if check:
-                checking = workers.submit(check_window, window, check, packaged)
-                checking.add_done_callback(lambda future: server.close_window())
-            if verify:
-                verification = workers.submit(verify, window, server)
-            agent = "THUDaysDev/1 THUDaysDesktop/1" if development else "THUDaysDesktop/1"
-            if packaged:
-                agent = "THUDaysRelease/1 " + agent
-            webview.start(gui=gui, icon=icon, private_mode=storage is None, storage_path=storage,
-                          user_agent=agent,
-                          localization={"global.quitConfirmation": "确定退出吗？"})
-            if check:
-                checking.result()
-            if verify:
-                verification.result()
-        finally:
-            server.stop()
-            serving.result()
+    finally:
+        if main_storage is not None and main_storage.exists():
+            shutil.rmtree(main_storage)
