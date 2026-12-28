@@ -23,7 +23,7 @@ from campus_calendar import course_report
 from campus_http import (
     CARD, OAUTH, ORIGINS, REGISTRAR_HOST, SEATS, WEBVPN,
     LoginRequired, ServiceError, is_oauth_auth_url, is_webvpn_login_url, is_webvpn_portal_url,
-    lbredirect_host, needs_webvpn, resolve_lbredirect_prefix, service_client, service_cookies, webvpn_prefix,
+    lbredirect_host, needs_webvpn, origin, resolve_lbredirect_prefix, service_client, service_cookies, webvpn_prefix,
 )
 from campus_session import CampusSession
 from desktop import DesktopTab
@@ -588,11 +588,22 @@ class CampusApiTests(unittest.TestCase):
             self.assertTrue(allowed(url), url)
         for url in ("http://id.tsinghua.edu.cn/", "https://id.tsinghua.edu.cn.example.org/",
                     "https://id.tsinghua.edu.cn@example.org/", "https://id.tsinghua.edu.cn:1234/",
+                    "https://evil@id.tsinghua.edu.cn:443/f/login", "https://@id.tsinghua.edu.cn:443/f/login",
+                    "https://user:pass@id.tsinghua.edu.cn:443/f/login", "https://[invalid/",
+                    "https://id.tsinghua.edu.cn:0443/f/login", "https://id.tsinghua.edu.cn:bad/f/login",
                     "http://127.0.0.1/", "file:///", "about:srcdoc"):
             self.assertFalse(allowed(url), url)
         self.assertTrue(allowed("https://id.tsinghua.edu.cn:443/f/login"))
+        self.assertTrue(allowed("HTTPS://ID.TSINGHUA.EDU.CN:443/f/login"))
         self.assertTrue(allowed("https://info.tsinghua.edu.cn:443/f/info/gxfw_fg/common/index"))
         self.assertTrue(allowed("https://zhjw.cic.tsinghua.edu.cn/"))
+        self.assertEqual(origin("https://id.tsinghua.edu.cn:443/f/login"), "https://id.tsinghua.edu.cn")
+        self.assertEqual(origin("https://evil@id.tsinghua.edu.cn:443/f/login"), "https://evil@id.tsinghua.edu.cn:443")
+        self.assertEqual(origin("https://user:pass@id.tsinghua.edu.cn:443/f/login"),
+                         "https://user:pass@id.tsinghua.edu.cn:443")
+        self.assertEqual(origin("https://[::1]:443/"), "https://[::1]")
+        self.assertEqual(origin("https://[::1]:0443/"), "https://[::1]:0443")
+        self.assertEqual(origin("https://[invalid/"), "")
 
     def test_navigation_policy_enables_readonly_webvpn_portal_only_for_info(self):
         policy = NavigationPolicy()

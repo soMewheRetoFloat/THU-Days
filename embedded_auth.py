@@ -31,18 +31,7 @@ INFO_HOST = urlsplit(INFO).hostname.lower()
 
 
 def allowed(url):
-    if url == "about:blank":
-        return True
-    try:
-        address = urlsplit(str(url))
-        port = address.port
-    except ValueError:
-        return False
-    if origin(url) in SITES:
-        return True
-    # 扫码回调偶尔显式带上 HTTPS 默认端口；其它端口仍必须拒绝。
-    return address.scheme == "https" and port == 443 and \
-        f"https://{address.hostname}" in SITES
+    return url == "about:blank" or origin(url) in SITES
 
 
 class NavigationPolicy:
