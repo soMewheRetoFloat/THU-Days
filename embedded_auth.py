@@ -6,7 +6,7 @@ import threading
 from urllib.parse import urlencode, urlsplit
 
 from campus_http import (
-    CARD, DISCOVERY, LEARN, SEATS, SPORTS, WEBVPN,
+    CARD, DISCOVERY, LEARN, REGISTRAR_HOST, SEATS, SPORTS, WEBVPN,
     LoginRequired, ServiceError, is_oauth_auth_url, is_webvpn_portal_url,
     needs_webvpn, origin,
 )
@@ -25,11 +25,24 @@ ENTRIES = {
     "books": DISCOVERY + "/ulink/hs/redirect/zh",
 }
 SITES = {origin(address) for address in ENTRIES.values()} | set(AUTH)
+# 网络学堂登录完成后会跳转到教务系统，需允许该合法主框架地址。
+SITES.add(f"https://{REGISTRAR_HOST}")
 INFO_HOST = urlsplit(INFO).hostname.lower()
 
 
 def allowed(url):
-    return url == "about:blank" or origin(url) in SITES
+    if url == "about:blank":
+        return True
+    try:
+        address = urlsplit(str(url))
+        port = address.port
+    except ValueError:
+        return False
+    if origin(url) in SITES:
+        return True
+    # 扫码回调偶尔显式带上 HTTPS 默认端口；其它端口仍必须拒绝。
+    return address.scheme == "https" and port == 443 and \
+        f"https://{address.hostname}" in SITES
 
 
 class NavigationPolicy:
