@@ -39,7 +39,7 @@ def version_numbers(value):
 VERSION = Path(__file__).with_name("VERSION").read_text(encoding="ascii").strip()
 version_numbers(VERSION)
 CHANGELOG = Path(__file__).with_name("static") / "changelog.json"
-DOWNLOAD_GUIDE = "macOS（Apple 芯片）下载 .dmg，Windows x64 下载 .exe，Linux x86_64 下载 .AppImage 并允许作为程序运行。安装说明见仓库首页。"
+DOWNLOAD_GUIDE = "macOS（Apple 芯片）下载 .dmg，Windows x64 下载 .exe，Linux x86_64 下载 .AppImage 并允许作为程序运行，Chrome / Edge 与 Firefox（127+）浏览器扩展下载对应 .zip 解压加载。安装说明见仓库首页。"
 
 
 def changelog_entries():

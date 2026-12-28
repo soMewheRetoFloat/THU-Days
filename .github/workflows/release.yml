@@ -12,6 +12,7 @@ on:
           - linux
           - macos
           - windows
+          - extension
   push:
     tags: ['v*.*.*']
 
@@ -25,6 +26,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       include: ${{ steps.pick.outputs.include }}
+      run_build: ${{ steps.pick.outputs.run_build }}
+      run_extension: ${{ steps.pick.outputs.run_extension }}
     steps:
       - id: pick
         shell: bash
@@ -35,18 +38,31 @@ jobs:
           all='[{"os":"macos-15","asset":"THU-Days.dmg"},{"os":"windows-2022","asset":"THU-Days.exe"},{"os":"ubuntu-22.04","asset":"THU-Days-linux-x86_64.AppImage"}]'
           if [[ "$EVENT_NAME" != workflow_dispatch || "$TARGET" == all ]]; then
             echo "include=$all" >> "$GITHUB_OUTPUT"
+            echo "run_build=true" >> "$GITHUB_OUTPUT"
+            echo "run_extension=true" >> "$GITHUB_OUTPUT"
           elif [[ "$TARGET" == linux ]]; then
             echo 'include=[{"os":"ubuntu-22.04","asset":"THU-Days-linux-x86_64.AppImage"}]' >> "$GITHUB_OUTPUT"
+            echo "run_build=true" >> "$GITHUB_OUTPUT"
+            echo "run_extension=false" >> "$GITHUB_OUTPUT"
           elif [[ "$TARGET" == macos ]]; then
             echo 'include=[{"os":"macos-15","asset":"THU-Days.dmg"}]' >> "$GITHUB_OUTPUT"
+            echo "run_build=true" >> "$GITHUB_OUTPUT"
+            echo "run_extension=false" >> "$GITHUB_OUTPUT"
           elif [[ "$TARGET" == windows ]]; then
             echo 'include=[{"os":"windows-2022","asset":"THU-Days.exe"}]' >> "$GITHUB_OUTPUT"
+            echo "run_build=true" >> "$GITHUB_OUTPUT"
+            echo "run_extension=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$TARGET" == extension ]]; then
+            echo 'include=[]' >> "$GITHUB_OUTPUT"
+            echo "run_build=false" >> "$GITHUB_OUTPUT"
+            echo "run_extension=true" >> "$GITHUB_OUTPUT"
           else
             echo "不支持的平台参数: $TARGET" >&2
             exit 1
           fi
 
   build:
+    if: needs.select.outputs.run_build == 'true'
     needs: select
     strategy:
       matrix:
@@ -119,9 +135,48 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  extension:
+    if: needs.select.outputs.run_extension == 'true'
+    needs: select
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: Build and test browser extensions (Chromium and Firefox MV3)
+        shell: bash
+        env:
+          PYTHON: python
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y imagemagick
+          python -m pip install -r requirements.txt
+          npm --prefix extension ci
+          python -B extension/build.py
+          node --test extension/test/*.test.mjs
+          python -B -c "import json, pathlib; from release_update import VERSION; assert all(json.loads(pathlib.Path(f'dist/thu-days-extension-{b}/manifest.json').read_text(encoding='utf-8'))['version'] == VERSION for b in ('chromium', 'firefox')); texts = [pathlib.Path(p).read_text(encoding='utf-8') for p in ('dist/thu-days-extension-chromium/ext/background.js', 'dist/thu-days-extension-chromium/ext/bridge.js')]; assert all('eval(' not in t and 'new Function' not in t for t in texts)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-extension
+          path: |
+            dist/THU-Days-extension-chromium.zip
+            dist/THU-Days-extension-firefox.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, extension]
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     concurrency: publish-stable
@@ -146,7 +201,7 @@ jobs:
           if [[ -n "$previous" ]]; then
             printf '%s\n' "$previous" "$GITHUB_REF_NAME" | sort --version-sort --check --unique
           fi
-          files=(THU-Days.dmg THU-Days.exe THU-Days-linux-x86_64.AppImage)
+          files=(THU-Days.dmg THU-Days.exe THU-Days-linux-x86_64.AppImage THU-Days-extension-chromium.zip THU-Days-extension-firefox.zip)
           test -s release-notes.md
           sha256sum "${files[@]}" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
