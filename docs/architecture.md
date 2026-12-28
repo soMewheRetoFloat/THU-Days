@@ -31,7 +31,8 @@
 | [campus_imports.py](../campus_imports.py) | 本地 `.xlsx` / `.csv` / `.tsv` / `.ics` 解析与资源限制防护 | 校验 5 MB、ZIP 压缩白名单与 32 MB 流式解压、ICS 规则白名单与展开上限 |
 | [release_update.py](../release_update.py) | GitHub Releases 查询、下载校验与三端原子更新 `UpdateManager` | 独立网络客户端；支持 `UpdateManager.create()` 与幂等 `close()` |
 | [release_cli.py](../release_cli.py) & [release](../release) | 补丁版本发布 CLI（`--dry-run` / `--prepare` / `--resume`） | 校验远端、运行 L1 测试、仅提交 `VERSION` 并原子推送分支与标签 |
-| `templates/` & `static/` | Jinja2 模板与原生 JS 页面逻辑 | 零 `innerHTML`；所有报告存储在当前窗口 `sessionStorage` |
+| `templates/` & `static/` | Jinja2 模板与原生 JS 页面逻辑 | 零 `innerHTML`；所有报告存储在当前窗口 `sessionStorage`；同时被桌面端与浏览器扩展共用 |
+| `extension/` | Chrome / Edge / Firefox MV3 浏览器扩展源码与构建脚本（[extension/build.py](../extension/build.py)） | 直接由 `templates/` 与 `static/` 渲染静态页；后台 Service Worker 使用 `redirect: "manual"` + `webRequest` 只读捕获与 `declarativeNetRequest` 会话规则，零服务器托管 |
 | `packaging/` | macOS/Windows/Linux 构建脚本、Go 启动器、下载页与升级验证脚本 | 产物互不混入其他平台依赖，均含打包后 `--check` 自检 |
 
 ---

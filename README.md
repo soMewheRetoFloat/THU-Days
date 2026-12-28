@@ -9,6 +9,9 @@
 - [Mac 版](https://github.com/soMewheRetoFloat/THU-Days/releases/latest/download/THU-Days.dmg) 适用于 Apple M 系列芯片和 macOS 14 或更高版本。打开磁盘镜像，把应用拖入「应用程序」后打开。
 - [Windows 版](https://github.com/soMewheRetoFloat/THU-Days/releases/latest/download/THU-Days.exe) 适用于 x64 电脑。双击 THU-Days.exe，需要 Microsoft Edge WebView2 运行时和 .NET Framework 4.6.2 或更新版本。
 - [Linux 版](https://github.com/soMewheRetoFloat/THU-Days/releases/latest/download/THU-Days-linux-x86_64.AppImage) 面向配备 GTK 3 与 WebKit2GTK（4.1 或 4.0，版本 2.40 及以上）的 x86_64 桌面环境，启动前会自动检测系统环境，不满足条件时直接提示缺失依赖。右键点击下载的文件，在「属性」的「权限」中允许作为程序执行，再双击打开。没有 FUSE 时，在下载目录运行 `./THU-Days-linux-x86_64.AppImage --appimage-extract-and-run`。可以参考 [AppImage 说明](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)。
+- **浏览器扩展版（Chrome / Edge / Firefox，Manifest V3）**：在用户本机浏览器内运行完整 Web 界面与五项校内查询，复用浏览器已有登录态，零第三方服务器托管。可直接下载发布的 [Chrome / Edge 扩展包](https://github.com/soMewheRetoFloat/THU-Days/releases/latest/download/THU-Days-extension-chromium.zip) 或 [Firefox 扩展包](https://github.com/soMewheRetoFloat/THU-Days/releases/latest/download/THU-Days-extension-firefox.zip) 解压使用，或在 `extension/` 目录安装依赖并运行 `.thu-days/venv/bin/python -B extension/build.py` 本地构建：
+  - Chrome / Edge：打开 `chrome://extensions` 或 `edge://extensions`，启用「开发者模式」，点击「加载已解压的扩展程序」选择解压目录（或 `dist/thu-days-extension-chromium`），随后点击工具栏图标即可打开年度手记。
+  - Firefox（127 及以上版本）：打开 `about:debugging#/runtime/this-firefox`，点击「临时载入附加组件」选择解压目录内的 `manifest.json`（或 `dist/thu-days-extension-firefox/manifest.json`）。
 
 当前 Mac 版仅在本机签名，未经公证，Windows 版未签名。系统可能拦截下载的程序。
 

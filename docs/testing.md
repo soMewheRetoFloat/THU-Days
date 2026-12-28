@@ -29,11 +29,13 @@
 | [test_seats.py](../test_seats.py) | 图书馆座位空表核对、满页无总数核对、残缺分页拒绝、全量核对分页大小保留 |
 | [test_campus_imports.py](../test_campus_imports.py) | ICS 时区/例外日/RDATE/重复规则资源上限防护、XLSX 日期时间/纯数字名称/布尔拒绝/非标准压缩与解压上限拦截、CSV/TSV 导入 |
 | [test_release_update.py](../test_release_update.py) | 版本号与补丁递增、`Release.parse` 校验、下载重定向白名单与流式大小上限、`UpdateManager` 代理异常恢复与幂等关闭、Linux 路径与 `APPIMAGE` 缺失保护、`write_version` 权限与清理 |
+| [extension/test/extension.test.mjs](../extension/test/extension.test.mjs) | 浏览器扩展 URL/WebVPN 安全边界、校园卡 AES-128-ECB 与 Python `dining_report` 逐字节一致性、五项校内解析器、CSV/TSV/XLSX/ICS 浏览器本地导入与资源防护 |
 
 执行命令：
 
 ```bash
 .thu-days/venv/bin/python -B -m unittest -v test_desktop test_pagination test_seats test_campus_imports test_release_update
+node --test extension/test/*.test.mjs
 .thu-days/venv/bin/python -B -c "import ast, pathlib; [ast.parse(p.read_text(encoding='utf-8'), filename=str(p)) for p in pathlib.Path('.').rglob('*.py') if '.thu-days' not in p.parts and 'dist' not in p.parts]"
 for f in static/*.js; do node --check "$f" || exit 1; done
 bash -n packaging/build-mac.sh && bash -n packaging/linux/build.sh
@@ -41,13 +43,13 @@ bash -n packaging/build-mac.sh && bash -n packaging/linux/build.sh
 
 ### L2：浏览器界面与认证入口测试
 
-- 文件：[test_campus_ui.py](../test_campus_ui.py)
-- 覆盖范围：导航与 375px 窄屏无横向溢出、自定义日期切换、登录页阻断明文 HTTP、ICS 导入与总览联动、无桌面桥接静态页降级、过期年份拦截、清华统一登录页勾选与取消、`bound=True` 阻断二次账号登录、`report_scope` 切换清空与资料目录复用。
-- 运行前置：已安装 `packaging/requirements-browser.txt` 与 Playwright Chromium。
+- 文件：[test_campus_ui.py](../test_campus_ui.py)、[test_extension_e2e.py](../test_extension_e2e.py)
+- 覆盖范围：导航与 375px 窄屏无横向溢出、自定义日期切换、登录页阻断明文 HTTP、ICS 导入与总览联动、无桌面桥接静态页降级、过期年份拦截、清华统一登录页勾选与取消、`bound=True` 阻断二次账号登录、`report_scope` 切换清空与资料目录复用，以及真实 Chromium 加载 MV3 浏览器扩展的页面渲染、样例切换、本地 ICS/XLSX 导入、参数校验与重置。
+- 运行前置：已安装 `packaging/requirements-browser.txt` 与 Playwright Chromium（扩展端到端测试另需在 `extension/` 安装 npm 依赖）。
 - 执行命令：
 
 ```bash
-.thu-days/venv/bin/python -B -m unittest -v test_campus_ui
+.thu-days/venv/bin/python -B -m unittest -v test_campus_ui test_extension_e2e
 ```
 
 ### L3：打包产物构建与离线自检

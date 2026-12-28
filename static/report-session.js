@@ -1,7 +1,33 @@
+const isExtensionPage = location.protocol === "chrome-extension:" || location.protocol === "moz-extension:";
+const extensionModulePages = {
+  overview: "/overview.html",
+  dining: "/dining.html",
+  library: "/library-query.html",
+  courses: "/courses.html",
+  sports: "/sports.html",
+  books: "/books.html",
+};
+const extensionPathModules = {
+  "/overview.html": "overview",
+  "/dining.html": "dining",
+  "/library-query.html": "library",
+  "/courses.html": "courses",
+  "/sports.html": "sports",
+  "/books.html": "books",
+  "/report.html": "dining",
+  "/library.html": "library",
+};
+
 const reportSession = {
   year: Number(sessionStorage.getItem("thu-year") || new Date().getFullYear()),
   modules: ["dining", "library", "courses", "sports", "books"],
-  reports: { dining: "/report", library: "/library" },
+  reports: isExtensionPage
+    ? { dining: "/report.html", library: "/library.html" }
+    : { dining: "/report", library: "/library" },
+  moduleUrl(module) {
+    if (isExtensionPage) return extensionModulePages[module] || "/overview.html";
+    return module === "overview" ? "/" : "/?module=" + module;
+  },
   key(module, year = this.year) {
     return `thu-report:${year}:${module}`;
   },
@@ -19,17 +45,20 @@ const reportSession = {
     return this.read(module, new URLSearchParams(location.search).get("range") === "custom");
   },
   destination(module, includeCustom = true) {
-    if (module === "overview") return "/";
+    if (module === "overview") return this.moduleUrl("overview");
     if (this.reports[module]) {
       if (sessionStorage.getItem(this.key(module))) return this.reports[module];
       if (includeCustom && sessionStorage.getItem(this.reportKey(module, true)))
         return this.reports[module] + "?range=custom";
     }
-    return "/?module=" + module;
+    return this.moduleUrl(module);
   },
   updateNavigation() {
     for (const link of document.querySelectorAll(".campus-inner nav a")) {
-      const module = link.dataset.section || new URL(link.href).searchParams.get("module");
+      const targetUrl = new URL(link.href);
+      const module = link.dataset.section
+        || targetUrl.searchParams.get("module")
+        || extensionPathModules[targetUrl.pathname];
       if (!this.reports[module]) continue;
       link.dataset.section = module;
       link.href = this.destination(module);
