@@ -590,6 +590,9 @@ class CampusApiTests(unittest.TestCase):
                     "https://id.tsinghua.edu.cn@example.org/", "https://id.tsinghua.edu.cn:1234/",
                     "http://127.0.0.1/", "file:///", "about:srcdoc"):
             self.assertFalse(allowed(url), url)
+        self.assertTrue(allowed("https://id.tsinghua.edu.cn:443/f/login"))
+        self.assertTrue(allowed("https://info.tsinghua.edu.cn:443/f/info/gxfw_fg/common/index"))
+        self.assertTrue(allowed("https://zhjw.cic.tsinghua.edu.cn/"))
 
     def test_navigation_policy_enables_readonly_webvpn_portal_only_for_info(self):
         policy = NavigationPolicy()
