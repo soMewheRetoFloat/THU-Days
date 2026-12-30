@@ -60,7 +60,7 @@ const sample = JSON.parse($("#exampleData").textContent);
 const report = sample || reportSession.readPage("dining");
 function queryLink(text) {
   const link = element("a", "emptyLink", text);
-  link.href = "/?module=dining";
+  link.href = reportSession.moduleUrl("dining");
   return link;
 }
 if (Array.isArray(report?.groups)) {

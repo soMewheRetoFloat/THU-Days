@@ -1,6 +1,6 @@
 # Working on THU-Days
 
-THU-Days 是面向清华校内系统的纯本地桌面年度总结应用，基于 `ZaytsevZY/THU-Days` 改编，采用 CC BY-NC-SA 4.0 许可，属于非清华大学官方应用。后端基于 FastAPI + Uvicorn 监听本机回环地址；macOS 与 Windows 使用 `pywebview` 搭配独立内嵌认证视图（`WKWebView` / `WebView2`），Linux 使用 Playwright 托管独立 Chromium；前端以 Jinja2 模板和原生 JavaScript 渲染并将报告保存在当前窗口的 `sessionStorage`。
+THU-Days 是面向清华校内系统的纯本地桌面年度总结应用，基于 `ZaytsevZY/THU-Days` 改编，采用 CC BY-NC-SA 4.0 许可，属于非清华大学官方应用。后端基于 FastAPI + Uvicorn 监听本机回环地址；macOS、Windows 与 Linux 均使用 `pywebview` 搭配独立内嵌认证视图（`WKWebView` / `WebView2` / `WebKit2GTK`）；前端以 Jinja2 模板和原生 JavaScript 渲染并将报告保存在当前窗口的 `sessionStorage`。
 
 开发前先阅读本文件与文档组：
 
@@ -20,7 +20,7 @@ THU-Days 是面向清华校内系统的纯本地桌面年度总结应用，基�
 - **仅监听本机回环地址**：服务端只绑定 `127.0.0.1`。所有本地 POST 接口必须经过 [app.py](app.py) 的 `local_request()` 校验（回环客户端、回环主机名与严格匹配 `Origin`）；桌面桥接调用必须经过 [desktop.py](desktop.py) 的 `DesktopTab.local()` 校验，在原生窗口中来源 URL 只能取自系统窗口句柄，禁止信任页面传入参数。
 - **绝不读取或记录用户凭据**：登录表单、密码与二次验证只由用户在内嵌/独立学校页面完成。前端与后端报错文本严禁包含学号、姓名、Cookie、Token、HTML 片段或完整响应体（校园卡错误码仅放行固定格式 `CORE[0-9]{5}`）。
 - **服务域名严格隔离**：业务请求客户端由 [campus_http.py](campus_http.py) 的 `service_client()` 构建，按 `ORIGINS` 白名单限制请求目标并禁止自动重定向（`follow_redirects=False`）。Cookie 过滤必须同时兼容精确主机、带前导点号的同主机 Domain Cookie（如 `.card.tsinghua.edu.cn`）与父域共享 Cookie（如 `.tsinghua.edu.cn`），严格拒绝兄弟子域。
-- **三端明文 HTTP 防护一致**：仅对图书馆座位回调路径 `seat_callback()` 执行定向 HTTPS 升级，其余全部 `http://` 导航与子资源请求在 macOS（`embedded_macos.py`）、Windows（`embedded_windows.py`）与 Linux（`school_auth.py`）均须拦截。
+- **三端明文 HTTP 防护一致**：仅对图书馆座位回调路径 `seat_callback()` 执行定向 HTTPS 升级，其余全部 `http://` 导航与子资源请求在 macOS（`embedded_macos.py`）、Windows（`embedded_windows.py`）、Linux（`embedded_linux.py`）与浏览器测试（`school_auth.py`）均须拦截。
 - **更新请求与学校会话完全隔离**：[release_update.py](release_update.py) 使用独立 `httpx.AsyncClient` 访问 GitHub Releases，禁止复用学校 Cookie 或发送任何报告数据。
 
 ### 2. 生命周期与跨账号清理

@@ -179,5 +179,6 @@ cython_debug/
 
 # Local launcher runtime
 /.thu-days/
+/extension/node_modules/
 .DS_Store
 .env.*

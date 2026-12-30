@@ -13,7 +13,7 @@ from app import app, dining_report
 from campus_http import LoginRequired, check_login_page
 from desktop import DesktopTab
 from run import school_browser
-from school_auth import authorize_service, login_window
+from school_auth import ACCOUNT_FORM, INTERACTION, SELECT_LOGIN, authorize_service, login_window
 
 
 LAYOUT_WIDTHS = (1180, 921, 920, 850, 681, 680, 480, 375)
@@ -656,3 +656,53 @@ class CampusUI(unittest.IsolatedAsyncioTestCase):
             await expect(page.locator("#changelogModal")).to_have_count(1)
         await page.goto(self.home + "report/example")
         await expect(page.locator("#changelogModal")).to_have_count(0)
+
+    async def test_qr_login_single_login_sync_and_trust_browser_detection(self):
+        page = await self.tab.context.new_page()
+        self.addAsyncCleanup(page.close)
+        # 构造与 id.tsinghua.edu.cn 一致的多标签 singleLogin 与 #smrzForm DOM。
+        await page.set_content("""
+            <div id="smrz" style="display:none">
+                <form id="smrzForm">
+                    <input id="smrzSingle" type="checkbox" name="singleLogin">
+                    <div>请使用“国家网络身份认证”APP扫码。</div>
+                </form>
+            </div>
+            <form id="webAuthn" style="display:none">
+                <input id="waSingle" type="checkbox" name="singleLogin">
+            </form>
+            <form id="theform">
+                <input name="i_user" type="text">
+                <input type="password">
+                <input id="pwSingle" type="checkbox" name="singleLogin">
+            </form>
+        """)
+        self.assertTrue(await page.evaluate(f"({SELECT_LOGIN})()"))
+        # 切换至扫码标签前，所有标签下的 singleLogin 复选框均已同步勾选。
+        self.assertEqual(
+            await page.evaluate("[smrzSingle.checked, waSingle.checked, pwSingle.checked]"),
+            [True, True, True],
+        )
+        # 本人手动取消密码标签的复选框后，其余标签同步取消，且 SELECT_LOGIN 不再自动改回。
+        await page.locator("#pwSingle").uncheck()
+        self.assertEqual(
+            await page.evaluate("[smrzSingle.checked, waSingle.checked, pwSingle.checked]"),
+            [False, False, False],
+        )
+        self.assertTrue(await page.evaluate(f"({SELECT_LOGIN})()"))
+        self.assertEqual(
+            await page.evaluate("[smrzSingle.checked, waSingle.checked, pwSingle.checked]"),
+            [False, False, False],
+        )
+        # 切换到 #smrz 扫码登录标签：同时命中 INTERACTION 与 ACCOUNT_FORM。
+        await page.evaluate("theform.style.display = 'none'; smrz.style.display = 'block';")
+        self.assertTrue(await page.evaluate(f"({INTERACTION})()"))
+        self.assertTrue(await page.evaluate(f"({ACCOUNT_FORM})()"))
+        # 二次验证后的「是否信任此浏览器」确认页：命中 INTERACTION 但不误触发 ACCOUNT_FORM。
+        await page.set_content("""
+            <div>是否信任此浏览器？下次访问校内系统可免二次验证。</div>
+            <button type="button">是，记为信任</button>
+            <button type="button">暂不信任</button>
+        """)
+        self.assertTrue(await page.evaluate(f"({INTERACTION})()"))
+        self.assertFalse(await page.evaluate(f"({ACCOUNT_FORM})()"))

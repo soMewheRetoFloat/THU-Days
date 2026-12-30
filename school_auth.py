@@ -54,17 +54,27 @@ def seat_callback(url):
 LABELS = {"info": "信息门户", "dining": "校园卡", "library": "图书馆座位",
           "courses": "网络学堂", "sports": "体育场馆", "books": "图书馆借阅"}
 SELECT_LOGIN = """() => {
-    const box = [...document.querySelectorAll('input[type=checkbox][name=singleLogin]')]
-        .find(el => el.getClientRects().length && getComputedStyle(el).visibility === "visible");
-    if (!box) return true;
-    if (!box.dataset.thuWatch) {
-        box.dataset.thuWatch = "1";
-        box.addEventListener('click', event => {
-            if (event.isTrusted) box.dataset.thuManual = "1";
-        });
+    const boxes = [...document.querySelectorAll('input[type=checkbox][name=singleLogin]')];
+    if (!boxes.length) return true;
+    const root = document.documentElement;
+    for (const box of boxes) {
+        if (!box.dataset.thuWatch) {
+            box.dataset.thuWatch = "1";
+            box.addEventListener('click', event => {
+                if (!event.isTrusted) return;
+                root.dataset.thuSingleLoginManual = "1";
+                for (const other of boxes) {
+                    if (other !== box && !other.disabled) other.checked = box.checked;
+                }
+            });
+        }
     }
     if (document.readyState !== "complete") return false;
-    if (!box.disabled && !box.checked && !box.dataset.thuManual) box.click();
+    if (!root.dataset.thuSingleLoginManual) {
+        for (const box of boxes) {
+            if (!box.disabled && !box.checked) box.click();
+        }
+    }
     return true;
 }"""
 
@@ -137,7 +147,7 @@ WEBVPN_READY = (
 ACCOUNT_FORM = r"""() => {
     const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
     return [...document.querySelectorAll(
-        'input[type=password],input[autocomplete=username],input[name=i_user],input[name=username]'
+        'input[type=password],input[autocomplete=username],input[name=i_user],input[name=username],#smrzForm'
     )].some(el => visible(el) && !el.disabled) ||
         /扫码登录|切换账号登录/.test(document.body.innerText.replace(/\s/g, ''));
 }"""
@@ -148,12 +158,12 @@ INTERACTION = r"""() => {
     if (!document.body || document.readyState === 'loading') return false;
     const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
     const form = [...document.querySelectorAll(
-        'input[type=password],input[autocomplete=one-time-code],input[name=i_user],input[name=username]'
+        'input[type=password],input[autocomplete=one-time-code],input[name=i_user],input[name=username],#smrzForm'
     )].some(el => visible(el) && !el.disabled);
     const text = document.body.innerText.replace(/\s/g, '');
-    const verify = /请输入验证码|请扫码|扫码登录|二次验证|请确认登录|请在手机|动态口令|请完成身份验证|请使用.*扫码|批准登录|验证身份/.test(text);
+    const verify = /请输入验证码|请扫码|扫码登录|二次验证|双因子认证|请确认登录|请在手机|动态口令|请完成身份验证|请使用.*扫码|批准登录|验证身份|是否信任|信任此浏览器|信任此设备|记住此浏览器|实名认证登录/.test(text);
     const consent = [...document.querySelectorAll('button,input[type=submit],[role=button]')]
-        .some(el => visible(el) && !el.disabled && /确认授权|同意授权|继续登录|发送验证码/.test(el.innerText || el.value));
+        .some(el => visible(el) && !el.disabled && /确认授权|同意授权|继续登录|发送验证码|记为信任|信任此浏览器|暂不信任|不再提示/.test(el.innerText || el.value));
     return form || verify || consent;
 }"""
 

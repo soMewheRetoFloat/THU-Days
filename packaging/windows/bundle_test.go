@@ -139,7 +139,7 @@ func TestWindowsBundle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, path := range []string{"browsers", "playwright", "greenlet", "embedded_macos.py"} {
+	for _, path := range []string{"browsers", "playwright", "greenlet", "embedded_macos.py", "embedded_linux.py", "linux_env.py"} {
 		if _, err := os.Stat(filepath.Join(root, path)); !os.IsNotExist(err) {
 			t.Fatalf("Windows 应用应排除 %s，检查结果 %v", path, err)
 		}

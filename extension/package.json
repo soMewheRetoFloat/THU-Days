@@ -1,0 +1,23 @@
+{
+  "name": "thu-days-extension",
+  "version": "1.0.4",
+  "private": true,
+  "type": "module",
+  "description": "THU-Days 浏览器扩展（Chrome / Edge / Firefox MV3）",
+  "scripts": {
+    "build": "python3 build.py",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@zip.js/zip.js": "2.29.0",
+    "fflate": "0.8.4",
+    "ical.js": "2.2.1",
+    "linkedom": "0.18.15",
+    "papaparse": "5.7.2",
+    "read-excel-file": "9.3.32"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

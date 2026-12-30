@@ -34,11 +34,13 @@ class ReportCheck:
         if self.stopping.is_set():
             raise VerificationError("应用窗口已经关闭。")
         origin = json.dumps(self.window.original_url.rstrip("/"))
+        # 统一转为纯 ASCII 转义，兼容 pywebview GTK 对 evaluate_javascript 字节长度的传递方式。
+        ascii_script = "".join(ch if ord(ch) < 128 else f"\\u{ord(ch):04x}" for ch in script)
         return self.window.evaluate_js(f"""((...args) => {{
             if (location.origin !== {origin}) return null;
             const find = selector => document.querySelector(selector);
             const visible = selector => Boolean(find(selector)?.getClientRects().length);
-            {script}
+            {ascii_script}
         }})(...{json.dumps(args)})""")
 
     def wait(self, condition, stage, *args, seconds=20):

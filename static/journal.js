@@ -134,6 +134,9 @@ async function collect(message, read) {
 
 async function parse(kind, body) {
   if (body.size > 5 * 1024 * 1024) throw new Error("文件超过 5 MB，请按学期分开导入。");
+  if (typeof window.thuDaysImport === "function") {
+    return window.thuDaysImport(section, year, kind, body);
+  }
   const response = await fetch(`/api/import/${section}/${year}/${kind}`, { method: "POST", body });
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw new Error("本机程序未能解析文件，请核对文件格式。");

@@ -82,12 +82,12 @@ if __name__ == "__main__":
     parser.add_argument("--open", action="store_true", help="打开年度总结窗口")
     parser.add_argument("--dev", action="store_true", help="使用开发版独立配置，重启后复用学校允许保留的登录状态")
     args = parser.parse_args()
-    if args.dev and sys.platform not in ("darwin", "win32"):
-        parser.error("开发版登录配置需要 macOS 或 Windows。")
+    if args.dev and sys.platform not in ("darwin", "win32", "linux"):
+        parser.error("开发版登录配置需要 macOS、Windows 或 Linux。")
     if args.open or args.dev:
         with local_listener() as listener:
             config = uvicorn.Config("app:app", host=HOST, port=listener.getsockname()[1], access_log=False)
-            if sys.platform in ("darwin", "win32"):
+            if sys.platform in ("darwin", "win32", "linux"):
                 from native_window import run_native
                 run_native(config, listener, development=args.dev)
             else:

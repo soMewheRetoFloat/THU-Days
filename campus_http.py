@@ -37,7 +37,14 @@ ORIGINS = {
 
 
 def origin(url):
-    parts = urlsplit(str(url))
+    try:
+        parts = urlsplit(str(url))
+    except ValueError:
+        return ""
+    if parts.scheme == "https" and parts.username is None and parts.password is None and parts.hostname:
+        host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+        if parts.netloc.lower() in (host, f"{host}:443"):
+            return f"https://{host}"
     return f"{parts.scheme}://{parts.netloc}"
 
 

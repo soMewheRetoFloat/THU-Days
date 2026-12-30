@@ -1,12 +1,14 @@
 import asyncio
 from datetime import date
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import socket
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -19,17 +21,22 @@ from app import CardQueryRejected, analyze_records, app, check_card_page, dining
 from campus_api import query
 from campus_calendar import course_report
 from campus_http import (
-    CARD, OAUTH, ORIGINS, REGISTRAR_HOST, WEBVPN,
+    CARD, OAUTH, ORIGINS, REGISTRAR_HOST, SEATS, WEBVPN,
     LoginRequired, ServiceError, is_oauth_auth_url, is_webvpn_login_url, is_webvpn_portal_url,
-    lbredirect_host, needs_webvpn, resolve_lbredirect_prefix, service_client, service_cookies, webvpn_prefix,
+    lbredirect_host, needs_webvpn, origin, resolve_lbredirect_prefix, service_client, service_cookies, webvpn_prefix,
 )
 from campus_session import CampusSession
 from desktop import DesktopTab
 from embedded_auth import ENTRIES, EmbeddedLogin, NavigationPolicy, allowed
 from library_seats import BOOKINGS, PAGE_SIZE, _booking_target
-from native_window import NativeServer
+from linux_env import (
+    format_unsupported_message, host_subprocess_env, probe_linux_environment,
+    sanitize_frozen_gtk_env, select_webkit_versions,
+)
+from native_window import NativeServer, _enable_check_watchdog, check_window, wait_loaded
 from school_auth import (
-    AUTH, INFO, INFO_HOST, _clear_rejected_token, _route_auth_links, external_auth_url, login_state, seat_callback,
+    ACCOUNT_FORM, AUTH, INFO, INFO_HOST, INTERACTION, SELECT_LOGIN,
+    _clear_rejected_token, _route_auth_links, external_auth_url, login_state, seat_callback,
 )
 
 
@@ -177,6 +184,250 @@ class AuthLinkTests(unittest.TestCase):
         view._new_window(None, SimpleNamespace(Uri=guide, IsUserInitiated=True, Handled=False))
         self.assertEqual(opened, [reset, help_page, guide, reset])
 
+    def test_linux_navigation_events_and_cookies(self):
+        from embedded_linux import HTTP_BLOCK_RULES, LoginView, _dedupe_cookies, cookie_record
+
+        rules = json.loads(HTTP_BLOCK_RULES.decode("utf-8"))
+        self.assertEqual(rules[0]["trigger"]["url-filter"], "^http://")
+        self.assertEqual(rules[0]["action"]["type"], "block")
+        self.assertEqual(rules[1]["action"]["type"], "ignore-previous-rules")
+        self.assertEqual(rules[1]["trigger"]["load-context"], ["top-frame"])
+
+        opened = []
+        policy = NavigationPolicy()
+        policy.configure("info", webvpn=True)
+        view = LoginView(SimpleNamespace(native=None), policy, open_external=opened.append)
+        reset = AUTH[0] + "/f/recovery/password/reset"
+        guide = AUTH[0] + "/res/pdf/SMRZ_guide_cn.pdf"
+        popup = AUTH[0] + "/res/pdf/webauthn-guide-cn.pdf"
+        help_page = "https://its.tsinghua.edu.cn/help"
+
+        self.assertEqual(view._handle_navigation(reset), "use")
+        self.assertEqual(view._handle_new_window(popup, method="GET", user_gesture=True), "ignore")
+        self.assertEqual(opened, [])
+
+        view.presented_origin = AUTH[0]
+        for url in (reset, guide, help_page, "mailto:its@tsinghua.edu.cn", "tel:01062784859"):
+            self.assertEqual(view._handle_navigation(url, method="GET", is_link=True), "ignore")
+        self.assertEqual(view._handle_new_window(popup, method="GET", user_gesture=True), "ignore")
+        self.assertEqual(view._handle_new_window(popup, method="GET", user_gesture=False), "ignore")
+        self.assertEqual(view._handle_new_window(popup, method="POST", user_gesture=True), "ignore")
+        self.assertEqual(view._handle_navigation(reset, method="POST", is_link=True), "use")
+        self.assertEqual(view._handle_navigation(AUTH[0] + "/do/off/ui/auth/login/check", method="POST"), "use")
+        # 子帧加载 about:blank 不得误隐藏当前已显示的认证控件。
+        self.assertEqual(view._handle_navigation("about:blank"), "use")
+        self.assertEqual(view.presented_origin, AUTH[0])
+        self.assertEqual(opened, [reset, guide, help_page, popup])
+        self.assertIsNone(view.error)
+        self.assertEqual(view.presented_origin, AUTH[0])
+
+        # evaluate 异常仅输出整数错误码或固定提示，禁止透传底层错误文本。
+        leaked = SimpleNamespace(code=42, __str__=lambda self: "SyntaxError: secret-token-value")
+        err_with_code = LoginView._eval_error(leaked)
+        self.assertIsInstance(err_with_code, ServiceError)
+        self.assertIn("42", str(err_with_code))
+        self.assertNotIn("secret-token-value", str(err_with_code))
+        err_no_code = LoginView._eval_error(RuntimeError("raw-secret"))
+        self.assertNotIn("raw-secret", str(err_no_code))
+
+        # 302 重定向命中外链取消后，WebKit2GTK 的 102 政策中断不得误报错误。
+        self.assertEqual(view._handle_navigation(AUTH[0] + "/do/off/ui/auth/login/redirect"), "use")
+        self.assertEqual(view._handle_navigation(reset, is_redirect=True), "ignore")
+        self.assertTrue(view._handle_load_failed(policy_interrupted=True, code=102))
+        self.assertIsNone(view.error)
+        self.assertFalse(view.external_cancelled)
+        self.assertTrue(view._handle_load_failed(policy_interrupted=True, code=102))
+        self.assertIsInstance(view.error, ServiceError)
+
+        # 座位回调 HTTP 仅定向升级一次，升级触发的 102 政策中断正常忽略。
+        view.error = None
+        view.presented_origin = ""
+        seat_http = "http://seat.lib.tsinghua.edu.cn/api/id_tsinghua_callback?ticket=abc"
+        self.assertEqual(
+            view._handle_navigation(seat_http),
+            ("upgrade", "https://seat.lib.tsinghua.edu.cn/api/id_tsinghua_callback?ticket=abc"),
+        )
+        self.assertTrue(view._handle_load_failed(policy_interrupted=True, code=102))
+        self.assertIsNone(view.error)
+        self.assertEqual(view._handle_navigation(seat_http), "ignore")
+        self.assertIsInstance(view.error, LoginRequired)
+
+        # 响应拦截：未授权主文档、跨源隐藏、不支持 MIME 均按约定处理。
+        view.error = None
+        view.presented_origin = AUTH[0]
+        self.assertEqual(view._handle_response(SEATS + "/home", is_main_frame=True, mime_supported=True), "use")
+        self.assertEqual(view.presented_origin, "")
+        self.assertEqual(view._handle_response(help_page, is_main_frame=True, mime_supported=True), "ignore")
+        self.assertIsInstance(view.error, LoginRequired)
+        view.error = None
+        self.assertEqual(view._handle_response(AUTH[0] + "/doc", is_main_frame=True, mime_supported=False), "ignore")
+        self.assertIsInstance(view.error, ServiceError)
+
+        # Cookie 转换兼容 Soup 3.0 (to_unix) 与 Soup 2.4 (to_time_t) 并过滤非清华域名。
+        soup3 = SimpleNamespace(
+            get_name=lambda: "sid", get_value=lambda: "v1", get_domain=lambda: ".tsinghua.edu.cn",
+            get_path=lambda: "/", get_secure=lambda: True, get_http_only=lambda: True,
+            get_expires=lambda: SimpleNamespace(to_unix=lambda: 1800000000),
+        )
+        soup2 = SimpleNamespace(
+            get_name=lambda: "tgc", get_value=lambda: "v2", get_domain=lambda: "id.tsinghua.edu.cn",
+            get_path=lambda: "/do", get_secure=lambda: True, get_http_only=lambda: False,
+            get_expires=lambda: SimpleNamespace(to_time_t=lambda: 1800000100),
+        )
+        session_cookie = SimpleNamespace(
+            get_name=lambda: "sess", get_value=lambda: "v3", get_domain=lambda: "card.tsinghua.edu.cn",
+            get_path=lambda: None, get_secure=lambda: False, get_http_only=lambda: False,
+            get_expires=lambda: None,
+        )
+        other = SimpleNamespace(
+            get_name=lambda: "ext", get_value=lambda: "x", get_domain=lambda: "example.com",
+            get_path=lambda: "/", get_secure=lambda: True, get_http_only=lambda: True,
+            get_expires=lambda: None,
+        )
+        self.assertIsNone(cookie_record(other))
+        records = _dedupe_cookies([soup3, soup3, soup2, session_cookie, other])
+        self.assertEqual(len(records), 3)
+        self.assertEqual(records[0]["expires"], 1800000000)
+        self.assertEqual(records[1]["expires"], 1800000100)
+        self.assertEqual(records[2]["expires"], -1)
+        self.assertEqual(records[2]["path"], "/")
+
+    def test_linux_env_probe_and_frozen_env_sanitize(self):
+        fake_libs = {"girepository-1.0", "gtk-3", "cairo", "cairo-gobject", "webkit2gtk-4.1", "soup-3.0"}
+        ok_gi = lambda: {
+            "gtk": {"3.0"}, "gdk": {"3.0"}, "webkit2": {"4.1"}, "soup": {"3.0"},
+            "pair": ("4.1", "3.0"), "webkit_version": (2, 44, 0),
+        }
+        self.assertEqual(
+            probe_linux_environment(
+                env={"DISPLAY": ":0"},
+                lib_finder=lambda name: name if name in fake_libs else None,
+                spec_finder=lambda name: object() if name in ("gi", "cairo") else None,
+                gi_probe=ok_gi,
+            ),
+            [],
+        )
+        # WebKit2GTK 4.0 + Soup 2.4 同样满足要求。
+        fake_libs_40 = {"girepository-1.0", "gtk-3", "cairo", "cairo-gobject", "webkit2gtk-4.0", "soup-2.4"}
+        self.assertEqual(
+            probe_linux_environment(
+                env={"WAYLAND_DISPLAY": "wayland-0"},
+                lib_finder=lambda name: name if name in fake_libs_40 else None,
+                spec_finder=lambda name: object() if name in ("gi", "cairo") else None,
+                gi_probe=lambda: {
+                    "gtk": {"3.0"}, "gdk": {"3.0"}, "webkit2": {"4.0"}, "soup": {"2.4"},
+                    "pair": ("4.0", "2.4"), "webkit_version": (2, 40, 0),
+                },
+            ),
+            [],
+        )
+        # 缺少显示会话、共享库与 Python 绑定时应一次性报告所有缺失项。
+        missing = probe_linux_environment(
+            env={},
+            lib_finder=lambda name: None,
+            spec_finder=lambda name: None,
+            gi_probe=ok_gi,
+        )
+        text = format_unsupported_message(missing)
+        self.assertIn("DISPLAY", text)
+        self.assertIn("WebKit2GTK", text)
+        self.assertIn("PyGObject", text)
+        self.assertIn("apt install", text)
+        # WebKit2GTK 版本低于 2.40 时明确拒绝。
+        old_issues = probe_linux_environment(
+            env={"DISPLAY": ":0"},
+            lib_finder=lambda name: name if name in fake_libs else None,
+            spec_finder=lambda name: object() if name in ("gi", "cairo") else None,
+            gi_probe=lambda: {
+                "gtk": {"3.0"}, "gdk": {"3.0"}, "webkit2": {"4.1"}, "soup": {"3.0"},
+                "pair": ("4.1", "3.0"), "webkit_version": (2, 38, 6),
+            },
+        )
+        self.assertEqual(len(old_issues), 1)
+        self.assertIn("2.38.6", old_issues[0])
+
+        repo = SimpleNamespace(enumerate_versions=lambda ns: ["4.0", "4.1"] if ns == "WebKit2" else ["3.0"])
+        self.assertEqual(select_webkit_versions(repo), ("4.1", "3.0"))
+        repo_none = SimpleNamespace(enumerate_versions=lambda ns: ["4.1"] if ns == "WebKit2" else ["2.4"])
+        self.assertIsNone(select_webkit_versions(repo_none))
+
+        # 冻结环境变量清洗：仅删除指向 _MEIPASS 的变量并还原 LD_LIBRARY_PATH，保留宿主原有路径。
+        env = {
+            "GI_TYPELIB_PATH": "/opt/app/_internal/gi_typelibs",
+            "GIO_MODULE_DIR": "/opt/app/_internal/gio_modules",
+            "GTK_PATH": "/custom/gtk",
+            "GDK_PIXBUF_MODULE_FILE": "/opt/app/_internal/lib/gdk-pixbuf/loaders.cache",
+            "XDG_DATA_DIRS": "/opt/app/_internal/share:/usr/local/share:/usr/share",
+            "LD_LIBRARY_PATH": "/opt/app/_internal:/usr/local/lib",
+            "LD_LIBRARY_PATH_ORIG": "/usr/local/lib",
+        }
+        sanitize_frozen_gtk_env(env, meipass="/opt/app/_internal")
+        self.assertNotIn("GI_TYPELIB_PATH", env)
+        self.assertNotIn("GIO_MODULE_DIR", env)
+        self.assertNotIn("GDK_PIXBUF_MODULE_FILE", env)
+        self.assertEqual(env["GTK_PATH"], "/custom/gtk")
+        self.assertEqual(env["XDG_DATA_DIRS"], "/usr/local/share:/usr/share")
+        self.assertEqual(env["LD_LIBRARY_PATH"], "/usr/local/lib")
+
+        env_no_orig = {"LD_LIBRARY_PATH": "/opt/app/_internal"}
+        sanitize_frozen_gtk_env(env_no_orig, meipass="/opt/app/_internal")
+        self.assertNotIn("LD_LIBRARY_PATH", env_no_orig)
+        with mock.patch.object(sys, "_MEIPASS", "/app/_internal", create=True):
+            cleaned = host_subprocess_env({"LD_LIBRARY_PATH": "/app/_internal", "LD_LIBRARY_PATH_ORIG": "/usr/lib"})
+            self.assertEqual(cleaned["LD_LIBRARY_PATH"], "/usr/lib")
+            cleaned_empty = host_subprocess_env({"LD_LIBRARY_PATH": "/app/_internal"})
+            self.assertNotIn("LD_LIBRARY_PATH", cleaned_empty)
+
+    def test_linux_prune_system_libs(self):
+        script = Path(__file__).resolve().parent / "packaging" / "linux" / "prune_system_libs.py"
+        spec = importlib.util.spec_from_file_location("thu_prune_system_libs", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        work = Path(__file__).resolve().parent / ".thu-days" / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=work) as folder:
+            internal = Path(folder) / "_internal"
+            for rel in (
+                "gi_typelibs/WebKit2-4.1.typelib",
+                "gio_modules/libgiognutls.so",
+                "share/icons/hicolor/index.theme",
+                "libwebkit2gtk-4.1.so.0",
+                "libgtk-3.so.0",
+                "libglib-2.0.so.0",
+                "libgirepository-1.0.so.1",
+                "liblzma.so.5",
+                "libcrypto.so.3",
+                "libssl.so.3",
+                "libuuid.so.1",
+                "libOpenGL.so.0",
+                "libpython3.12.so.1.0",
+                "libbz2.so.1.0",
+                "gi/_gi.cpython-312-x86_64-linux-gnu.so",
+                "cairo/_cairo.cpython-312-x86_64-linux-gnu.so",
+                "templates/campus.html",
+                "THU-Days.png",
+            ):
+                target = internal / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"x")
+            module.prune_internal(internal)
+            for gone in ("gi_typelibs", "gio_modules", "share", "libwebkit2gtk-4.1.so.0",
+                         "libgtk-3.so.0", "libglib-2.0.so.0", "libgirepository-1.0.so.1",
+                         "liblzma.so.5", "libcrypto.so.3", "libssl.so.3", "libuuid.so.1", "libOpenGL.so.0"):
+                self.assertFalse((internal / gone).exists(), gone)
+            for kept in ("libpython3.12.so.1.0", "libbz2.so.1.0",
+                         "gi/_gi.cpython-312-x86_64-linux-gnu.so",
+                         "cairo/_cairo.cpython-312-x86_64-linux-gnu.so", "templates/campus.html", "THU-Days.png"):
+                self.assertTrue((internal / kept).exists(), kept)
+
+    def test_qr_and_trust_browser_script_constants(self):
+        self.assertIn("thuSingleLoginManual", SELECT_LOGIN)
+        self.assertIn("#smrzForm", ACCOUNT_FORM)
+        self.assertIn("#smrzForm", INTERACTION)
+        self.assertIn("信任此浏览器", INTERACTION)
+        self.assertIn("记为信任", INTERACTION)
+
+    @unittest.skipUnless(importlib.util.find_spec("playwright") is not None, "需要 playwright")
     def test_playwright_route_auth_links(self):
         from playwright.async_api import Error as PlaywrightError
 
@@ -337,8 +588,22 @@ class CampusApiTests(unittest.TestCase):
             self.assertTrue(allowed(url), url)
         for url in ("http://id.tsinghua.edu.cn/", "https://id.tsinghua.edu.cn.example.org/",
                     "https://id.tsinghua.edu.cn@example.org/", "https://id.tsinghua.edu.cn:1234/",
+                    "https://evil@id.tsinghua.edu.cn:443/f/login", "https://@id.tsinghua.edu.cn:443/f/login",
+                    "https://user:pass@id.tsinghua.edu.cn:443/f/login", "https://[invalid/",
+                    "https://id.tsinghua.edu.cn:0443/f/login", "https://id.tsinghua.edu.cn:bad/f/login",
                     "http://127.0.0.1/", "file:///", "about:srcdoc"):
             self.assertFalse(allowed(url), url)
+        self.assertTrue(allowed("https://id.tsinghua.edu.cn:443/f/login"))
+        self.assertTrue(allowed("HTTPS://ID.TSINGHUA.EDU.CN:443/f/login"))
+        self.assertTrue(allowed("https://info.tsinghua.edu.cn:443/f/info/gxfw_fg/common/index"))
+        self.assertTrue(allowed("https://zhjw.cic.tsinghua.edu.cn/"))
+        self.assertEqual(origin("https://id.tsinghua.edu.cn:443/f/login"), "https://id.tsinghua.edu.cn")
+        self.assertEqual(origin("https://evil@id.tsinghua.edu.cn:443/f/login"), "https://evil@id.tsinghua.edu.cn:443")
+        self.assertEqual(origin("https://user:pass@id.tsinghua.edu.cn:443/f/login"),
+                         "https://user:pass@id.tsinghua.edu.cn:443")
+        self.assertEqual(origin("https://[::1]:443/"), "https://[::1]")
+        self.assertEqual(origin("https://[::1]:0443/"), "https://[::1]:0443")
+        self.assertEqual(origin("https://[invalid/"), "")
 
     def test_navigation_policy_enables_readonly_webvpn_portal_only_for_info(self):
         policy = NavigationPolicy()
@@ -873,6 +1138,119 @@ class DesktopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, 1)
         self.assertEqual(window.destroyed, 1)
 
+    async def test_native_server_on_closing_allows_gtk_destroy_after_cleanup(self):
+        events = []
+
+        class GtkDestroyWindow:
+            def __init__(self, server):
+                self.server = server
+                self.destroyed = 0
+                self.events = type("Events", (), {"closed": type("Ev", (), {"is_set": lambda self: False})()})()
+
+            def destroy(self):
+                # 模拟 GTK pywebview：window.destroy() 会再次触发 events.closing 回调。
+                reentry = self.server.on_closing()
+                events.append(reentry)
+                if reentry:
+                    self.destroyed += 1
+
+        window = GtkDestroyWindow(self.server)
+        self.server.window = window
+        first = self.server.on_closing()
+        self.assertIs(first, False)
+        self.server.stop()
+        await self.serving
+        self.assertEqual(events, [True])
+        self.assertEqual(window.destroyed, 1)
+
+    async def test_linux_login_view_close_and_cancel_safety(self):
+        import embedded_linux
+        from embedded_linux import LoginView
+
+        work = Path(__file__).resolve().parent / ".thu-days" / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=work) as folder:
+            storage = Path(folder) / "auth-session"
+            storage.mkdir()
+            (storage / "cookies").write_text("temp", encoding="utf-8")
+
+            closed_flag = SimpleNamespace(flag=False)
+            window = SimpleNamespace(
+                native=None,
+                events=SimpleNamespace(closed=SimpleNamespace(is_set=lambda: closed_flag.flag)),
+            )
+            queued = []
+
+            def fake_idle_add(fn):
+                queued.append(fn)
+                # 模拟回调尚未执行时主窗口已经关闭、GLib 主循环停止的场景。
+                closed_flag.flag = True
+                return 1
+
+            fake_glib = SimpleNamespace(idle_add=fake_idle_add)
+            view = LoginView(window, allowed, persistent=False)
+            view.storage_dir = storage
+            with mock.patch.object(embedded_linux, "GLib", fake_glib, create=True):
+                async with asyncio.timeout(2):
+                    await view.close()
+                    await view.close()
+            self.assertEqual(len(queued), 1)
+            self.assertFalse(storage.exists())
+            self.assertFalse(view._can_finish_start())
+
+            # 开发版未指定 forget 关闭后，再要求 forget=True 必须按约定抛出 ServiceError。
+            dev_storage = Path(folder) / "dev-auth"
+            dev_storage.mkdir()
+            dev_closed = SimpleNamespace(flag=True)
+            dev_window = SimpleNamespace(
+                native=None,
+                events=SimpleNamespace(closed=SimpleNamespace(is_set=lambda: dev_closed.flag)),
+            )
+            dev_view = LoginView(dev_window, allowed, persistent=True)
+            dev_view.storage_dir = dev_storage
+            await dev_view.close(forget=False)
+            self.assertTrue(dev_storage.exists())
+            with self.assertRaises(ServiceError):
+                await dev_view.close(forget=True)
+
+            # 取消期间 filter_store 回调晚到，_can_finish_start() 必须拦截，不得挂载孤立 WebView。
+            cancelled_view = LoginView(window, allowed, persistent=False)
+            cancelled_view.context = object()
+            self.assertFalse(cancelled_view._can_finish_start())
+            open_window = SimpleNamespace(
+                native=None,
+                events=SimpleNamespace(closed=SimpleNamespace(is_set=lambda: False)),
+            )
+            active_view = LoginView(open_window, allowed, persistent=False)
+            active_view.context = object()
+            self.assertTrue(active_view._can_finish_start())
+            active_view.closing = object()
+            self.assertFalse(active_view._can_finish_start())
+
+            # WebKitNetworkProcess 退出短暂占用缓存目录时，remove_storage_tree 重试后完成删除。
+            retry_dir = Path(folder) / "webkit-cache"
+            retry_dir.mkdir()
+            (retry_dir / "entry").write_text("x", encoding="utf-8")
+            attempts = []
+            real_rmtree = embedded_linux.shutil.rmtree
+
+            def flaky_rmtree(target):
+                attempts.append(target)
+                if len(attempts) < 3:
+                    raise OSError(39, "Directory not empty", str(target))
+                return real_rmtree(target)
+
+            with mock.patch.object(embedded_linux.shutil, "rmtree", side_effect=flaky_rmtree):
+                embedded_linux.remove_storage_tree(retry_dir, retries=5, delay=0)
+            self.assertEqual(len(attempts), 3)
+            self.assertFalse(retry_dir.exists())
+
+            stuck_dir = Path(folder) / "stuck-cache"
+            stuck_dir.mkdir()
+            with mock.patch.object(embedded_linux.shutil, "rmtree", side_effect=OSError(39, "Directory not empty")):
+                with self.assertRaises(OSError):
+                    embedded_linux.remove_storage_tree(stuck_dir, retries=2, delay=0)
+
     async def test_clear_rejected_token_only_removes_matching_origin_key(self):
         class PageStub:
             def __init__(self, same_origin):
@@ -1011,6 +1389,7 @@ class DesktopTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([c["domain"] for c in session.cookies], ["id.tsinghua.edu.cn"])
                 self.assertTrue(client.is_closed)
 
+    @unittest.skipUnless(importlib.util.find_spec("playwright") is not None, "需要 playwright")
     async def test_browser_webvpn_refresh_clears_foreground_cookies_and_preserves_sso(self):
         import campus_session as cs
 
@@ -1252,6 +1631,87 @@ class DesktopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("if (atDest && document.body && (atWebvpn ?", captured[0][0])
         await login_state(PageStub(), "dining", foreground=True, webvpn=True)
         self.assertFalse(captured[1][1]["useWebvpn"])
+
+    def test_check_watchdog_and_window_navigation_order(self):
+        import faulthandler
+        import io
+        import threading
+
+        original_stderr = sys.stderr
+        try:
+            for stream in (None, io.StringIO()):
+                sys.stderr = stream
+                self.assertFalse(_enable_check_watchdog("--check"))
+            closed_file = io.StringIO()
+            closed_file.close()
+            sys.stderr = closed_file
+            self.assertFalse(_enable_check_watchdog("--check"))
+            work = Path(__file__).resolve().parent / ".thu-days" / "work"
+            work.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=work) as folder:
+                with open(Path(folder) / "stderr.log", "w+", encoding="utf-8") as handle:
+                    sys.stderr = handle
+                    try:
+                        self.assertTrue(_enable_check_watchdog("--check"))
+                    finally:
+                        faulthandler.cancel_dump_traceback_later()
+        finally:
+            sys.stderr = original_stderr
+
+        events = SimpleNamespace(
+            loaded=threading.Event(),
+            shown=threading.Event(),
+            before_load=threading.Event(),
+            _pywebviewready=threading.Event(),
+        )
+        events.shown.set()
+        events.before_load.set()
+        with self.assertRaises(RuntimeError) as full_err:
+            wait_loaded(SimpleNamespace(events=events), "课程页", seconds=0.01)
+        self.assertIn("before_load=True", str(full_err.exception))
+        with self.assertRaises(RuntimeError) as sample_err:
+            wait_loaded(SimpleNamespace(events=events), "样例报告页", seconds=0.01, check_before_load=False)
+        self.assertNotIn("before_load", str(sample_err.exception))
+
+        trace = []
+        events.loaded.set()
+        events._pywebviewready.set()
+
+        class WindowRecorder:
+            def __init__(self):
+                self.events = events
+
+            def load_url(self, url):
+                trace.append(("load_url", url))
+                self.events.loaded.clear()
+                self.events.before_load.clear()
+                self.events._pywebviewready.clear()
+                self.events.before_load.set()
+                self.events._pywebviewready.set()
+                self.events.loaded.set()
+
+            def run_js(self, script):
+                assert self.events.before_load.is_set()
+                trace.append(("run_js", script, self.events.loaded.is_set(), self.events._pywebviewready.is_set()))
+                if ".example" in script:
+                    self.events._pywebviewready.set()
+                    self.events.loaded.set()
+
+            def evaluate_js(self, script):
+                assert self.events.loaded.is_set() and self.events._pywebviewready.is_set()
+                trace.append(("evaluate_js", script))
+                return True
+
+        check_window(WindowRecorder(), "--check", True, "http://127.0.0.1:8000/")
+        load_urls = [entry[1] for entry in trace if entry[0] == "load_url"]
+        self.assertEqual(load_urls, [
+            "http://127.0.0.1:8000/?module=courses",
+            "http://127.0.0.1:8000/?module=dining",
+        ])
+        click_entry = [entry for entry in trace if entry[0] == "run_js" and ".example" in entry[1]]
+        self.assertEqual(click_entry, [("run_js", "document.querySelector('.example').click()", False, False)])
+        update_checks = [entry[1] for entry in trace if entry[0] == "evaluate_js" and "#updateVersion" in entry[1]]
+        self.assertEqual(len(update_checks), 3)
 
 
 if __name__ == "__main__":

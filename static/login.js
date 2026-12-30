@@ -40,7 +40,7 @@ sessionStorage.removeItem("thu-query-idserial");
 sessionStorage.removeItem("thu-report-owner");
 if (new URLSearchParams(location.search).get("login") === "new") {
   reportSession.reset();
-  history.replaceState(null, "", "/?module=" + service);
+  history.replaceState(null, "", reportSession.moduleUrl(service));
 }
 window.addEventListener("pageshow", () => {
   restoreDates();

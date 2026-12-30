@@ -6,7 +6,7 @@ import threading
 from urllib.parse import urlencode, urlsplit
 
 from campus_http import (
-    CARD, DISCOVERY, LEARN, SEATS, SPORTS, WEBVPN,
+    CARD, DISCOVERY, LEARN, REGISTRAR_HOST, SEATS, SPORTS, WEBVPN,
     LoginRequired, ServiceError, is_oauth_auth_url, is_webvpn_portal_url,
     needs_webvpn, origin,
 )
@@ -25,6 +25,8 @@ ENTRIES = {
     "books": DISCOVERY + "/ulink/hs/redirect/zh",
 }
 SITES = {origin(address) for address in ENTRIES.values()} | set(AUTH)
+# 网络学堂登录完成后会跳转到教务系统，需允许该合法主框架地址。
+SITES.add(f"https://{REGISTRAR_HOST}")
 INFO_HOST = urlsplit(INFO).hostname.lower()
 
 
@@ -151,6 +153,8 @@ class EmbeddedLogin:
             from embedded_macos import LoginView
         elif sys.platform == "win32":
             from embedded_windows import LoginView
+        elif sys.platform == "linux":
+            from embedded_linux import LoginView
         else:
             raise ServiceError("当前系统不支持此认证控件。")
         self.policy = NavigationPolicy()

@@ -4,6 +4,9 @@
   const section = document.body.dataset.module;
   const desktop = typeof window.thuDaysRead === "function";
   const year = reportSession.year;
+  if (window.thuDaysExtension && byId("privacy")) {
+    byId("privacy").textContent = "浏览器扩展仅在本地读取记录，报告保存在当前标签页，不会上传至第三方服务器。切换账号会清空扩展会话绑定与报告；如需更换学校账号，请在学校页面退出或使用独立浏览器配置文件。";
+  }
   if (window.thuDaysReloadQueries && byId("privacy")) {
     byId("privacy").textContent = "开发版会保留学校登录配置。点「切换账号」可清除。报告只供本次查看。";
     if (byId("trust")) {
@@ -46,7 +49,10 @@
   if (!forget) return;
   forget.hidden = false;
   forget.onclick = async () => {
-    if (!confirm("切换账号会清除应用内的登录状态和各年份报告，包括手动添加和导入的记录。确定继续吗？")) return;
+    const promptText = window.thuDaysExtension
+      ? "切换账号会清除当前扩展会话绑定和各年份报告，包括手动添加和导入的记录（浏览器内原有的学校网站 Cookie 保持不变）。确定继续吗？"
+      : "切换账号会清除应用内的登录状态和各年份报告，包括手动添加和导入的记录。确定继续吗？";
+    if (!confirm(promptText)) return;
     document.body.inert = true;
     reportSession.reset();
     try {
@@ -57,7 +63,7 @@
       alert("未能清除登录状态，请勿交给其他人使用。" + describe(error));
     } finally {
       reportSession.reset();
-      location.replace("/");
+      location.replace(reportSession.moduleUrl("overview"));
     }
   };
   if (!desktop) {
@@ -302,7 +308,7 @@
       }
     }
     save();
-    history.replaceState(null, "", "/#annual");
+    history.replaceState(null, "", reportSession.moduleUrl("overview") + "#annual");
     byId("annual").scrollIntoView({block: "start"});
   }
 

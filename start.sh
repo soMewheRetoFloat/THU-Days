@@ -60,7 +60,7 @@ fi
 mode=${1:-}
 set -- -r requirements.txt
 if [ "$(uname -s)" = Linux ]; then
-    set -- "$@" -r packaging/requirements-browser.txt
+    set -- "$@" -r packaging/requirements-linux.txt
 fi
 "$uv" pip install --python "$python" "$@"
 if [ "$mode" = --dev ]; then

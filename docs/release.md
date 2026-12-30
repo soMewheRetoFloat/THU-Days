@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | macOS arm64 | [packaging/build-mac.sh](../packaging/build-mac.sh) | `dist/THU-Days.dmg`（内含 `THU-Days.app`），macOS 14+ | 检查 `Info.plist` 版本与图标、校验 `pyi-archive_viewer` 必含/禁用模块、本机签名与 `codesign --verify --deep --strict`、成品 `--check`、`hdiutil verify` |
 | Windows x64 | [packaging/windows/build.py](../packaging/windows/build.py) | `dist/THU-Days.exe`（Go 单文件启动器内嵌 `bundle.zip`） | `check_runtime.py` 核对 41 个依赖包与路径冲突、`go test` 运行 `TestWindowsBundle`（PE 架构/GUI/图标/解压/旧缓存清理）、Windows 上执行 `THU-Days.exe --check` |
-| Linux x86_64 | [packaging/linux/build.sh](../packaging/linux/build.sh) | `dist/THU-Days-linux-x86_64.AppImage`（内含 Playwright Chromium） | `check_bundle.py` 校验模块与禁用项、`desktop-file-validate`、256×256 图标校验、空白 `HOME` 下 `xvfb-run` 验证 `--appimage-extract-and-run --check` 与 FUSE `--check` |
+| Linux x86_64 | [packaging/linux/build.sh](../packaging/linux/build.sh) | `dist/THU-Days-linux-x86_64.AppImage`（复用系统 GTK 3 + WebKit2GTK 2.40+） | `prune_system_libs.py` 剥离宿主库、`check_bundle.py` 校验模块与 `ldd`、`desktop-file-validate`、256×256 图标校验、空白 `HOME` 下验证无显示环境扫描拦截及 `xvfb-run` `--appimage-extract-and-run --check` 与 FUSE `--check` |
 
 打包改动注意：
 - 三端临时构建目录均放在 `.thu-days/` 下，macOS 与 Linux 脚本退出时通过 `trap` 自动清理 `$release`。
