@@ -657,6 +657,71 @@ class CampusUI(unittest.IsolatedAsyncioTestCase):
         await page.goto(self.home + "report/example")
         await expect(page.locator("#changelogModal")).to_have_count(0)
 
+    async def test_update_download_progress_displays_mb(self):
+        total_bytes = 25835275  # 24.6 MB
+        half_bytes = 12917637   # 12.3 MB (49%)
+        base = {
+            "current": "1.0.5", "enabled": True, "error": None,
+            "available": "1.0.6", "available_notes": "## v1.0.6\n- 新增下载进度显示",
+            "total_bytes": total_bytes, "show_notes": False,
+        }
+        phase = {"name": "available"}
+
+        async def handle_update(_source, action):
+            if action == "install":
+                phase["name"] = "downloading_0"
+            current = phase["name"]
+            if current == "available":
+                return base | {"state": "available", "downloaded_bytes": 0, "verifying": False}
+            if current == "downloading_0":
+                return base | {"state": "downloading", "downloaded_bytes": 0, "verifying": False}
+            if current == "downloading_half":
+                return base | {"state": "downloading", "downloaded_bytes": half_bytes, "verifying": False}
+            if current == "verifying":
+                return base | {"state": "downloading", "downloaded_bytes": total_bytes, "verifying": True}
+            return base | {"state": "ready", "downloaded_bytes": total_bytes, "verifying": False}
+
+        page = await self.tab.context.new_page()
+        self.addAsyncCleanup(page.close)
+        await page.expose_binding("thuDaysUpdate", handle_update)
+        await page.goto(self.home)
+
+        toggle = page.locator("#updateToggle")
+        panel = page.locator("#updatePanel")
+        status = page.locator("#updateStatus")
+        progress_wrap = page.locator("#updateProgressWrap")
+        progress_bar = page.locator("#updateProgress")
+        progress_text = page.locator("#updateProgressText")
+
+        await expect(toggle).to_be_visible()
+        await toggle.click()
+        await expect(panel).to_be_visible()
+        await expect(status).to_contain_text("24.6 MB")
+        await expect(progress_wrap).to_be_hidden()
+
+        # 从「新版说明」弹窗展示安装包体积，点击「下载并更新」后保留更新面板展开并显示实时 MB 进度。
+        await page.locator("#updatePreviewNotes").click()
+        await expect(page.locator("#changelogModal")).to_be_visible()
+        await expect(page.locator("#changelogMeta")).to_contain_text("安装包 24.6 MB")
+        await page.locator("#changelogInstall").click()
+        await expect(page.locator("#changelogModal")).to_be_hidden()
+        await expect(panel).to_be_visible()
+        await expect(progress_wrap).to_be_visible()
+        await expect(progress_text).to_have_text("0.0 MB / 24.6 MB（0%）", timeout=5000)
+
+        phase["name"] = "downloading_half"
+        await expect(progress_text).to_have_text("12.3 MB / 24.6 MB（49%）", timeout=5000)
+        self.assertEqual(await progress_bar.evaluate("el => el.value"), 49)
+        self.assertIn("12.3 MB / 24.6 MB", await toggle.get_attribute("title"))
+
+        phase["name"] = "verifying"
+        await expect(status).to_contain_text("正在校验安装包", timeout=5000)
+        await expect(progress_text).to_have_text("24.6 MB / 24.6 MB（100%）", timeout=5000)
+
+        phase["name"] = "ready"
+        await expect(status).to_contain_text("下载完成（24.6 MB）", timeout=5000)
+        await expect(progress_wrap).to_be_hidden()
+
     async def test_qr_login_single_login_sync_and_trust_browser_detection(self):
         page = await self.tab.context.new_page()
         self.addAsyncCleanup(page.close)

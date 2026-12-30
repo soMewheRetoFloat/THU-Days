@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import importlib.util
 import os
@@ -29,6 +30,23 @@ def workspace():
 
 def release_for(path):
     return Release(VERSION, path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest())
+
+
+class StreamTransport(httpx.AsyncBaseTransport):
+    def __init__(self, stream_factory):
+        self.stream_factory = stream_factory
+
+    async def handle_async_request(self, request):
+        return httpx.Response(200, stream=self.stream_factory(), request=request)
+
+
+class AsyncChunks(httpx.AsyncByteStream):
+    def __init__(self, gen_factory):
+        self.gen_factory = gen_factory
+
+    async def __aiter__(self):
+        async for chunk in self.gen_factory():
+            yield chunk
 
 
 class ReleaseTests(unittest.TestCase):
@@ -173,6 +191,23 @@ class DownloadTests(unittest.IsolatedAsyncioTestCase):
             await download(self.client, small, self.path)
         self.assertLessEqual(self.path.stat().st_size, small.size)
 
+    async def test_download_reports_monotonic_progress(self):
+        data = SOURCE.read_bytes()
+        step = max(1, len(data) // 3)
+        chunks = [data[i:i + step] for i in range(0, len(data), step)]
+
+        async def body():
+            for chunk in chunks:
+                yield chunk
+
+        progress = []
+        async with httpx.AsyncClient(transport=StreamTransport(lambda: AsyncChunks(body))) as client:
+            await download(client, self.release, self.path, on_progress=progress.append)
+        self.assertEqual(progress[0], 0)
+        self.assertEqual(progress[-1], self.release.size)
+        self.assertEqual(progress, sorted(progress))
+        self.assertTrue(any(0 < value < self.release.size for value in progress))
+
 
 class UpdateManagerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -287,3 +322,69 @@ class UpdateManagerTests(unittest.IsolatedAsyncioTestCase):
         await manager.close()
         self.assertEqual(self.image.read_bytes(), b"changed")
         self.assertIsNone(manager.folder)
+
+    async def test_manager_reports_live_download_progress_and_resets_on_error(self):
+        manager = UpdateManager.create()
+        data = SOURCE.read_bytes()
+        release = release_for(SOURCE)
+        manager.release = release
+        manager.state = "available"
+        before = manager.request("status")
+        self.assertEqual(before["downloaded_bytes"], 0)
+        self.assertEqual(before["total_bytes"], release.size)
+        self.assertFalse(before["verifying"])
+
+        first_half = data[:len(data) // 2]
+        second_half = data[len(data) // 2:]
+        sent_first = asyncio.Event()
+        allow_second = asyncio.Event()
+
+        async def body():
+            yield first_half
+            sent_first.set()
+            await allow_second.wait()
+            yield second_half
+
+        async with httpx.AsyncClient(transport=StreamTransport(lambda: AsyncChunks(body))) as client:
+            manager.state = "downloading"
+            task = asyncio.create_task(manager.prepare(client))
+            await asyncio.wait_for(sent_first.wait(), timeout=5)
+            mid = manager.request("status")
+            self.assertEqual(mid["state"], "downloading")
+            self.assertEqual(mid["downloaded_bytes"], len(first_half))
+            self.assertEqual(mid["total_bytes"], release.size)
+            self.assertFalse(mid["verifying"])
+            allow_second.set()
+            await task
+            manager.state = "ready"
+            done = manager.request("status")
+            self.assertEqual(done["downloaded_bytes"], release.size)
+            self.assertEqual(done["total_bytes"], release.size)
+            self.assertFalse(done["verifying"])
+        manager.try_cleanup()
+
+        # 下载已接收部分字节后中途失败时，run() 的 finally 必须把 downloaded_bytes 与 verifying 清零。
+        observed_before_error = []
+
+        async def broken_body():
+            yield first_half
+            observed_before_error.append(manager.downloaded)
+            raise httpx.ReadError("连接中断")
+
+        original_client = httpx.AsyncClient
+
+        def failing_client(*args, **kwargs):
+            return original_client(transport=StreamTransport(lambda: AsyncChunks(broken_body)))
+
+        manager.state = "available"
+        manager.error = None
+        import release_update
+        self.addCleanup(setattr, release_update.httpx, "AsyncClient", original_client)
+        release_update.httpx.AsyncClient = failing_client
+        manager.request("install")
+        await manager.task
+        self.assertEqual(observed_before_error, [len(first_half)])
+        failed = manager.request("status")
+        self.assertEqual(failed["state"], "error")
+        self.assertEqual(failed["downloaded_bytes"], 0)
+        self.assertFalse(failed["verifying"])

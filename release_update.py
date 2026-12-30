@@ -118,7 +118,7 @@ def verify(file, release):
             raise UpdateError("更新文件的 SHA-256 校验失败。")
 
 
-async def download(client, release, path):
+async def download(client, release, path, on_progress=None):
     url = httpx.URL(release.url)
     for _ in range(5):
         check_url(url)
@@ -128,12 +128,16 @@ async def download(client, release, path):
                 continue
             response.raise_for_status()
             total = 0
+            if on_progress is not None:
+                on_progress(0)
             with path.open("xb") as dest:
                 async for block in response.aiter_raw():
                     total += len(block)
                     if total > release.size:
                         raise UpdateError("更新文件超过发布的大小。")
                     dest.write(block)
+                    if on_progress is not None:
+                        on_progress(total)
                 dest.flush()
                 os.fsync(dest.fileno())
             verify(path, release)
@@ -303,6 +307,8 @@ class UpdateManager:
         self.error = None
         self.task = self.release = self.folder = None
         self.preparing = False
+        self.downloaded = 0
+        self.verifying = False
 
     def _read_seen_version(self):
         try:
@@ -350,10 +356,14 @@ class UpdateManager:
             self.enabled = action == "enable"
         elif action == "check" and self.state != "ready":
             self.release = self.error = None
+            self.downloaded = 0
+            self.verifying = False
             self.state = "checking"
             self.task = asyncio.create_task(self.run())
         elif action == "install" and self.state == "available":
             self.error = None
+            self.downloaded = 0
+            self.verifying = False
             self.state = "downloading"
             self.task = asyncio.create_task(self.run())
         else:
@@ -361,7 +371,13 @@ class UpdateManager:
         return {"current": VERSION, "enabled": self.enabled, "state": self.state, "error": self.error,
                 "available": self.release.version if self.release else None,
                 "available_notes": self.release.notes if self.release else "",
+                "downloaded_bytes": self.downloaded,
+                "total_bytes": self.release.size if self.release else 0,
+                "verifying": self.verifying,
                 "show_notes": self.show_notes}
+
+    def _record_progress(self, count):
+        self.downloaded = count
 
     async def run(self):
         # 使用独立的网络连接，学校登录信息和报告不会传给 GitHub。
@@ -397,10 +413,12 @@ class UpdateManager:
         except (OSError, subprocess.CalledProcessError):
             self.error = "准备更新失败，请确认磁盘空间和应用所在目录的写入权限。"
         finally:
+            self.verifying = False
             if not cancelled and (self.error or self.state not in ("available", "current", "ready")):
                 self.state = "error"
                 self.error = self.error or "更新操作未完成，请稍后重试。"
             if self.state != "ready":
+                self.downloaded = 0
                 self.try_cleanup()
 
     async def prepare(self, client):
@@ -410,15 +428,20 @@ class UpdateManager:
             raise UpdateError("请保留原应用的文件扩展名。")
         if not os.access(self.target.parent, os.W_OK):
             raise UpdateError("请先把应用移到有写入权限的文件夹，再打开应用更新。")
+        self.downloaded = 0
+        self.verifying = False
         self.folder = Path(tempfile.mkdtemp(dir=self.target.parent, prefix=".thu-update-"))
         file = self.folder / ASSETS[sys.platform]
-        await download(client, self.release, file)
+        await download(client, self.release, file, on_progress=self._record_progress)
+        self.downloaded = self.release.size
         if sys.platform == "darwin":
+            self.verifying = True
             self.preparing = True
             try:
                 await asyncio.to_thread(stage_mac, file, self.release.version)
             finally:
                 self.preparing = False
+                self.verifying = False
         elif sys.platform == "linux":
             file.chmod(0o755)
 

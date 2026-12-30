@@ -35,6 +35,10 @@
             </div>
             <label><input type="checkbox" id="updateAuto" disabled>启动时自动检查更新</label>
             <div id="updateStatus" role="status" aria-atomic="true">正在读取版本信息…</div>
+            <div id="updateProgressWrap" class="update-progress" hidden>
+              <progress id="updateProgress" max="100" value="0"></progress>
+              <div id="updateProgressText" class="update-progress-text"></div>
+            </div>
             <div class="update-actions">
               <button id="updateCheck" type="button" disabled>检查更新</button>
               <button id="updateInstall" type="button" hidden>下载并更新</button>

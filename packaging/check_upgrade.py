@@ -27,8 +27,8 @@ ASSETS = {
         "f452b239803640b9d8cd9efa7496755594a70a5fdebca138bfb4b0e8156f1031",
     ),
 }
-AVAILABLE = f"发现新版本 {NEW}。"
-READY = "下载完成，退出应用时将自动更新。"
+AVAILABLE = f"发现新版本 {NEW}"
+READY = "退出应用时将自动更新。"
 CURRENT = "已是最新版本。"
 
 

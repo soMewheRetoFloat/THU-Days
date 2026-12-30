@@ -149,7 +149,14 @@
     presentModal(mode, focusTarget);
   }
 
-  function openAvailableNotes(available, notes, current, returnFocus = null) {
+  function formatMb(bytes, referenceBytes = bytes) {
+    if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "";
+    const mb = bytes / (1024 * 1024);
+    const digits = referenceBytes > 0 && referenceBytes < 1024 * 1024 ? 2 : 1;
+    return mb.toFixed(digits) + " MB";
+  }
+
+  function openAvailableNotes(available, notes, size, current, returnFocus = null) {
     if (!modal || !available || modal.open) return;
     eyebrow.textContent = "发现新版本 · v" + available;
     heading.textContent = "THU-Days v" + available + " 更新说明";
@@ -159,7 +166,12 @@
     summaryEl.hidden = false;
     bodyEl.replaceChildren(renderPlainNotes(notes || "查看新版本变更并开始下载更新。"));
     historyBox.hidden = true;
-    metaEl.textContent = current ? "当前版本 v" + current : "";
+    const metaParts = [];
+    if (current) metaParts.push("当前版本 v" + current);
+    if (typeof size === "number" && Number.isFinite(size) && size > 0) {
+      metaParts.push("安装包 " + formatMb(size, size));
+    }
+    metaEl.textContent = metaParts.join(" · ");
     installBtn.hidden = false;
     doneBtn.className = "changelog-secondary";
     doneBtn.textContent = "稍后再说";
@@ -169,7 +181,8 @@
   if (modal) {
     closeBtn.onclick = () => modal.close();
     doneBtn.onclick = () => modal.close();
-    installBtn.onclick = () => {
+    installBtn.onclick = event => {
+      event.stopPropagation();
       modal.close();
       if (onModalInstall) onModalInstall();
     };
@@ -202,6 +215,9 @@
   const previewNotes = byId("updatePreviewNotes");
   const notesBtn = byId("updateNotes");
   const status = byId("updateStatus");
+  const progressWrap = byId("updateProgressWrap");
+  const progressBar = byId("updateProgress");
+  const progressText = byId("updateProgressText");
   const forget = byId("forget");
   const authBar = byId("authBar");
   const viewed = "thu-update-viewed";
@@ -209,6 +225,7 @@
   let timer;
   let latest;
   let latestNotes = "";
+  let latestSize = 0;
   let currentVersion = modal?.dataset.version || "";
 
   function markViewed() {
@@ -227,7 +244,10 @@
     if (toggle.disabled) show(false);
   }
 
-  onModalInstall = () => request("install");
+  onModalInstall = () => {
+    show(true);
+    request("install");
+  };
   onDismissUpgrade = () => {
     if (currentVersion) {
       dismissedVersion = currentVersion;
@@ -248,14 +268,39 @@
   }
 
   function render(result) {
-    const {state, current, enabled, available, available_notes: availableNotes, show_notes: showNotes, error, message} = result;
+    const {
+      state,
+      current,
+      enabled,
+      available,
+      available_notes: availableNotes,
+      downloaded_bytes: downloadedBytes,
+      total_bytes: totalBytes,
+      verifying,
+      show_notes: showNotes,
+      error,
+      message,
+    } = result;
     if (!state) throw new Error(error || "无法读取更新信息。");
     currentVersion = current || currentVersion;
     const busy = state === "checking" || state === "downloading";
     const failed = state === "error" && sessionStorage.getItem(manual);
+    const total = typeof totalBytes === "number" && Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : 0;
+    const downloaded = typeof downloadedBytes === "number" && Number.isFinite(downloadedBytes) && downloadedBytes > 0
+      ? (total > 0 ? Math.min(downloadedBytes, total) : downloadedBytes)
+      : 0;
+    const showProgress = state === "downloading" && total > 0;
+    const shownBytes = verifying ? total : downloaded;
+    const percent = total > 0 ? (shownBytes >= total ? 100 : Math.floor((shownBytes / total) * 100)) : 0;
+    const progressLabel = showProgress
+      ? formatMb(shownBytes, total) + " / " + formatMb(total, total) + "（" + percent + "%）"
+      : "";
     latest = state === "available" ? available : null;
     latestNotes = latest && typeof availableNotes === "string" ? availableNotes : "";
-    toggle.title = latest ? "应用更新，发现新版本 " + latest : "应用更新";
+    latestSize = latest ? total : 0;
+    toggle.title = showProgress
+      ? "正在下载更新 " + formatMb(shownBytes, total) + " / " + formatMb(total, total)
+      : (latest ? "应用更新，发现新版本 " + latest : "应用更新");
     toggle.setAttribute("aria-label", toggle.title);
     markViewed();
     version.textContent = "当前版本 " + current;
@@ -268,14 +313,23 @@
     install.disabled = false;
     previewNotes.hidden = !(latest && latestNotes);
     status.classList.toggle("failed", failed);
+    if (progressWrap) {
+      progressWrap.hidden = !showProgress;
+      if (showProgress) {
+        progressBar.value = percent;
+        progressBar.setAttribute("aria-valuetext", progressLabel);
+        if (progressText.textContent !== progressLabel) progressText.textContent = progressLabel;
+      }
+    }
     const hint = "检查更新时会连接 GitHub，确认下载后才会更新。";
+    const sizeNote = total > 0 ? "（" + formatMb(total, total) + "）" : "";
     const text = {
       idle: hint,
       checking: "正在检查更新…",
       current: "已是最新版本。",
-      available: "发现新版本 " + available + "。下载完成后，退出应用时自动更新。",
-      downloading: "正在下载更新，请保持应用打开。",
-      ready: message || "下载完成，退出应用时将自动更新。",
+      available: "发现新版本 " + available + sizeNote + "。下载完成后，退出应用时自动更新。",
+      downloading: verifying ? "下载完成，正在校验安装包，请保持应用打开。" : "正在下载更新，请保持应用打开。",
+      ready: message || "下载完成" + sizeNote + "，退出应用时将自动更新。",
       error: failed ? error || "更新失败，请重试。" : hint,
     }[state];
     if (status.textContent !== text) status.textContent = text;
@@ -283,7 +337,8 @@
         && !isNotesDismissed(currentVersion)) {
       openChangelog({mode: "updated", version: currentVersion}).catch(() => {});
     }
-    if (busy) timer = setTimeout(() => request("status"), 1000);
+    clearTimeout(timer);
+    if (busy) timer = setTimeout(() => request("status"), state === "downloading" ? 300 : 1000);
   }
 
   async function request(action) {
@@ -299,6 +354,9 @@
       check.textContent = "重试";
       install.hidden = true;
       previewNotes.hidden = true;
+      if (progressWrap) progressWrap.hidden = true;
+      toggle.title = "应用更新";
+      toggle.setAttribute("aria-label", toggle.title);
       status.classList.add("failed");
       status.textContent = error.message;
     }
@@ -310,7 +368,7 @@
   install.onclick = () => request("install");
   previewNotes.onclick = () => {
     show(false);
-    openAvailableNotes(latest, latestNotes, currentVersion, toggle);
+    openAvailableNotes(latest, latestNotes, latestSize, currentVersion, toggle);
   };
   notesBtn.onclick = () => {
     show(false);
